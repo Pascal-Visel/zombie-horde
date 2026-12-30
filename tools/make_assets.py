@@ -118,7 +118,103 @@ def background():
     base.alpha_composite(down(im), (110, 330))
     return base
 
+def soft_shadow(base, im, x, y):
+    sh = Image.new("RGBA", im.size, (0, 0, 0, 0)); sh.putalpha(im.getchannel("A").point(lambda v: v * 150 // 255))
+    full = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    full.paste(sh, (x + 6, y + 7), sh); base = Image.alpha_composite(base, full.filter(ImageFilter.GaussianBlur(3)))
+    full = Image.new("RGBA", base.size, (0, 0, 0, 0)); full.paste(im, (x, y), im)
+    return Image.alpha_composite(base, full)
+
+def ground(tone, seed, grain=.22):
+    rng = random.Random(seed); W, H = 400, 920
+    noise = Image.effect_noise((W, H), 34).convert("L"); big = Image.effect_noise((W // 16, H // 16), 70).resize((W, H), Image.BICUBIC)
+    return Image.merge("RGB", [ImageChops.add(noise.point(lambda v, k=k: int(v * grain) + k), big.point(lambda v: int(v * .14)), 1, -14) for k in tone]).convert("RGBA"), rng
+
+def cracks(d, rng, n, col=(6, 6, 8)):
+    for _ in range(n):
+        x, y = rng.randrange(400), rng.randrange(920); ang = rng.uniform(0, 6.28)
+        for _ in range(rng.randint(6, 20)):
+            ang += rng.uniform(-.7, .7); nx, ny = x + math.cos(ang) * 6, y + math.sin(ang) * 6
+            d.line([x, y, nx, ny], fill=col + (rng.randint(110, 200),), width=1); x, y = nx, ny
+
+def blotches(d, rng, col, n, alpha=60):
+    for _ in range(n):
+        x, y = rng.randrange(400), rng.randrange(920)
+        for _ in range(20):
+            r = rng.randint(2, 11); ox, oy = rng.gauss(0, 12), rng.gauss(0, 12)
+            d.ellipse([x + ox - r, y + oy - r, x + ox + r, y + oy + r], fill=col + (alpha,))
+
+def gas_station():
+    base, rng = ground((44, 40, 38), 21)
+    ov = Image.new("RGBA", base.size, (0, 0, 0, 0)); d = ImageDraw.Draw(ov)
+    for y in range(0, 920, 80): d.line([0, y, 400, y], fill=(18, 16, 16, 180), width=2)
+    for x in (100, 200, 300): d.line([x, 0, x, 920], fill=(18, 16, 16, 150), width=2)
+    for y in (150, 480): d.rectangle([60, y, 340, y + 150], outline=(196, 150, 40, 150), width=4)
+    cracks(d, rng, 30); blotches(d, rng, (4, 4, 6), 24); blotches(d, rng, (70, 6, 8), 9)
+    base = Image.alpha_composite(base, ov)
+    def pump():
+        im, d = canvas(40, 62)
+        d.rounded_rectangle(P(3, 3, 37, 59), radius=6 * S, fill=(150, 36, 30, 255), outline=(8, 8, 8, 255), width=2 * S)
+        d.rectangle(P(9, 10, 31, 26), fill=(40, 70, 66, 255), outline=(8, 8, 8, 255), width=S)
+        d.rectangle(P(9, 32, 31, 40), fill=(220, 214, 196, 255))
+        line(d, [(37, 22), (39, 40), (30, 52)], (10, 10, 10, 255), 3)
+        return down(shade(speckle(im, rng, 60, [(60, 24, 10, 170)]), 80))
+    for x, y in ((6, 170), (354, 170), (6, 500), (354, 500), (6, 250), (354, 580)): base = soft_shadow(base, pump(), x, y)
+    for x in (0, 372):
+        for y in (90, 350, 700):
+            im, d = canvas(28, 90)
+            d.rounded_rectangle(P(2, 2, 26, 88), radius=4 * S, fill=(196, 190, 176, 255), outline=(20, 18, 14, 255), width=2 * S)
+            for k in range(6): d.rectangle(P(6, 8 + k * 13, 22, 14 + k * 13), fill=(150, 40, 36, 255))
+            base = soft_shadow(base, down(shade(im)), x, y)
+    return base
+
+def cemetery():
+    base, rng = ground((30, 36, 26), 33, .26)
+    ov = Image.new("RGBA", base.size, (0, 0, 0, 0)); d = ImageDraw.Draw(ov)
+    for y in range(-20, 940, 26):  # cobbled path
+        for k in range(7):
+            x = 118 + k * 24 + (12 if (y // 26) % 2 else 0) + rng.randint(-2, 2)
+            g = rng.randint(52, 78); d.rounded_rectangle([x, y + rng.randint(-2, 2), x + 21, y + 22], radius=7, fill=(g, g - 3, g - 8, 215), outline=(12, 12, 10, 220))
+    for _ in range(1400):
+        x, y = rng.randrange(400), rng.randrange(920)
+        if 112 < x < 292 and rng.random() < .85: continue
+        d.line([x, y, x + rng.randint(-3, 3), y - rng.randint(3, 7)], fill=(70, 96, 48, 190), width=1)
+    blotches(d, rng, (40, 26, 14), 22, 50); blotches(d, rng, (70, 6, 8), 7)
+    base = Image.alpha_composite(base, ov)
+    def stone(kind):
+        im, d = canvas(36, 52)
+        d.ellipse(P(2, 30, 34, 50), fill=(46, 34, 22, 255))
+        col = (118, 122, 126, 255)
+        if kind == 0:
+            d.rounded_rectangle(P(7, 5, 29, 36), radius=11 * S, fill=col, outline=(12, 12, 14, 255), width=2 * S)
+            for y in (16, 21, 26): d.line(P(12, y, 24, y), fill=(62, 64, 70, 255), width=S)
+        else:
+            d.rectangle(P(14, 3, 22, 40), fill=col, outline=(12, 12, 14, 255), width=S); d.rectangle(P(6, 11, 30, 19), fill=col, outline=(12, 12, 14, 255), width=S)
+        return down(shade(speckle(im, rng, 34, [(52, 70, 40, 200), (60, 60, 64, 200)]), 90))
+    for x in (4, 50, 314, 360):
+        for y in range(40, 900, 118):
+            if rng.random() < .8: base = soft_shadow(base, stone(rng.randrange(2)).rotate(rng.randint(-12, 12), resample=Image.BICUBIC, expand=True), x + rng.randint(-5, 5), y + rng.randint(-14, 14))
+    return base
+
+def bridge():
+    base, rng = ground((34, 34, 40), 45)
+    ov = Image.new("RGBA", base.size, (0, 0, 0, 0)); d = ImageDraw.Draw(ov)
+    for y in range(0, 920, 140): d.rectangle([44, y, 356, y + 7], fill=(12, 12, 14, 230)); d.line([44, y + 9, 356, y + 9], fill=(110, 112, 120, 160), width=2)
+    for y in range(20, 920, 84):
+        for x in (132, 264): d.rectangle([x, y, x + 5, y + 40], fill=(178, 178, 168, 130))
+    cracks(d, rng, 34); blotches(d, rng, (70, 6, 8), 12); blotches(d, rng, (4, 4, 6), 8)
+    for x0 in (0, 362):
+        d.rectangle([x0, 0, x0 + 38, 920], fill=(8, 20, 34, 255))
+        for _ in range(240):
+            x, y = x0 + rng.randint(2, 30), rng.randrange(920)
+            d.line([x, y, x + rng.randint(3, 9), y], fill=(52, 92, 128, rng.randint(90, 180)), width=1)
+    for x in (40, 354):
+        d.rectangle([x, 0, x + 6, 920], fill=(92, 96, 108, 255), outline=(10, 10, 14, 255))
+        for y in range(0, 920, 46): d.rectangle([x - 3, y, x + 9, y + 9], fill=(130, 56, 34, 255), outline=(10, 8, 8, 255))
+    return Image.alpha_composite(base, ov)
+
 add("SPR_BG", background(), 0, 0)
+for make in (gas_station, cemetery, bridge): add(None, make(), 0, 0)
 
 # ---------------------------------------------------------------- barricade
 def barricade(damage):
@@ -149,14 +245,14 @@ for k in range(3): add("SPR_WALL" if k == 0 else None, barricade(k), 0, 31)
 # ---------------------------------------------------------------- zombies (facing down)
 def zombie(kind, frame, seed):
     rng = random.Random(seed)
-    size = {0: 70, 1: 64, 2: 96, 3: 74, 4: 78, 5: 178}[kind]
-    skin = {0: (146, 178, 118), 1: (192, 170, 132), 2: (136, 152, 130), 3: (150, 196, 88), 4: (210, 150, 110), 5: (164, 116, 120)}[kind] + (255,)
-    shirt = {0: (82, 100, 136), 1: (164, 62, 52), 2: (96, 88, 82), 3: (92, 114, 66), 4: (134, 94, 54), 5: (76, 58, 74)}[kind] + (255,)
+    size = {0: 70, 1: 64, 2: 96, 3: 74, 4: 78, 5: 178, 6: 76, 7: 72, 8: 90, 9: 44, 10: 180, 11: 190}[kind]
+    skin = {0: (146, 178, 118), 1: (192, 170, 132), 2: (136, 152, 130), 3: (150, 196, 88), 4: (210, 150, 110), 5: (164, 116, 120), 6: (138, 164, 124), 7: (206, 196, 210), 8: (180, 126, 168), 9: (190, 140, 176), 10: (132, 168, 80), 11: (120, 128, 140)}[kind] + (255,)
+    shirt = {0: (82, 100, 136), 1: (164, 62, 52), 2: (96, 88, 82), 3: (92, 114, 66), 4: (134, 94, 54), 5: (76, 58, 74), 6: (48, 62, 92), 7: (112, 60, 130), 8: (110, 70, 100), 9: (126, 84, 114), 10: (60, 78, 36), 11: (70, 74, 86)}[kind] + (255,)
     im, d = canvas(size, size)
     c = size / 2; k = size / 56
     sw = [0, 1, 0, -1][frame]
     def q(x, y): return (c + x * k, c + y * k)
-    wide = {0: 1.0, 1: .82, 2: 1.35, 3: .95, 4: 1.1, 5: 1.25}[kind]
+    wide = {0: 1.0, 1: .82, 2: 1.35, 3: .95, 4: 1.1, 5: 1.25, 6: 1.15, 7: .85, 8: 1.3, 9: .9, 10: 1.4, 11: 1.45}[kind]
     # legs trail upward
     for s in (-1, 1):
         limb(d, [q(s * 6 * wide, -6), q(s * 7 * wide, -17 + s * sw * 5)], (40, 40, 46, 255), 6.5 * k)
@@ -172,12 +268,12 @@ def zombie(kind, frame, seed):
         for f in (-2.6, 0, 2.6): line(d, [q(s * 8 * wide, reach), q(s * 8 * wide + f, reach + 4.5)], (30, 40, 22, 255), 1.5 * k)
     # head
     hx, hy = q(sw * 1.6, 3)
-    hr = {1: 7.6, 2: 7.4, 5: 9}.get(kind, 8.6) * k
+    hr = {1: 7.6, 2: 7.4, 5: 9, 9: 10, 10: 8, 11: 7}.get(kind, 8.6) * k
     ell(d, hx, hy, hr, hr * 1.05, skin, w=1.4)
     for _ in range(int(5 + 3 * k)):
         a = rng.uniform(math.pi * 1.05, math.pi * 1.95)
         line(d, [(hx + math.cos(a) * hr * .4, hy + math.sin(a) * hr * .5), (hx + math.cos(a) * hr * 1.15, hy + math.sin(a) * hr * 1.15)], (26, 22, 20, 255), 1.3 * k)
-    eye = {3: (190, 255, 60, 255), 4: (255, 150, 40, 255), 5: (255, 40, 30, 255)}.get(kind, (255, 222, 90, 255))
+    eye = {3: (190, 255, 60, 255), 4: (255, 150, 40, 255), 5: (255, 40, 30, 255), 7: (220, 90, 255, 255), 10: (130, 255, 60, 255), 11: (90, 200, 255, 255)}.get(kind, (255, 222, 90, 255))
     for s in (-1, 1):
         ell(d, hx + s * hr * .4, hy + hr * .22, hr * .25, hr * .22, (20, 6, 6, 255), outline=None)
         ell(d, hx + s * hr * .4, hy + hr * .22, hr * .13, hr * .13, eye, outline=None)
@@ -195,6 +291,27 @@ def zombie(kind, frame, seed):
             for i, (ax, ay) in enumerate(((15, -8), (19, -2), (20, 5))):
                 d.polygon([v * S for p in (q(s * (ax - 4), ay - 2), q(s * (ax + 7 - i), ay - 8), q(s * ax, ay + 3)) for v in p], fill=(206, 196, 168, 255), outline=(20, 10, 10, 255))
         for i in range(4): line(d, [q(-9, -10 + i * 3.2), q(9, -10 + i * 3.2)], (190, 40, 36, 255), 1.0 * k)
+    if kind == 6:  # riot shield held in front
+        d.rounded_rectangle([v * S for p in (q(-15, 8), q(15, 24)) for v in p], radius=int(4 * k * S), fill=(96, 112, 134, 255), outline=(10, 12, 18, 255), width=int(1.6 * S))
+        d.rectangle([v * S for p in (q(-9, 11), q(9, 15)) for v in p], fill=(20, 30, 44, 255))
+        line(d, [q(-13, 20), q(13, 20)], (232, 190, 40, 255), 2.2 * k)
+    if kind == 7:  # gaping scream
+        ell(d, hx, hy + hr * .75, hr * .55, hr * .62, (40, 0, 8, 255), w=1.2)
+        for s in (-1, 1):
+            for i in range(5): line(d, [(hx + s * hr * .8, hy - hr * .3), (hx + s * hr * (1.5 + i * .12), hy + (i - 2) * hr * .45)], (222, 214, 226, 255), 1.1 * k)
+    if kind == 8:
+        for bx, by, br in ((-9, -6, 7), (8, -8, 8), (0, 1, 5)): ell(d, *q(bx, by), br * k, br * k, (198, 134, 180, 255), w=1.4)
+        line(d, [q(0, -13), q(-2, -4), q(2, 3), q(0, 8)], (70, 4, 20, 255), 2 * k)
+    if kind == 10:
+        for _ in range(16):
+            ex, ey = rng.uniform(-15, 15), rng.uniform(-18, -1)
+            ell(d, *q(ex, ey), 4 * k, 4.6 * k, (188, 232, 120, 255), w=1); ell(d, *q(ex, ey), 1.6 * k, 1.8 * k, (60, 90, 20, 255), outline=None)
+    if kind == 11:
+        for s in (-1, 1):
+            d.rounded_rectangle([v * S for p in (q(s * 17 - 7, -12), q(s * 17 + 7, 4)) for v in p], radius=int(4 * S), fill=(118, 124, 138, 255), outline=(8, 8, 12, 255), width=int(2 * S))
+            for i in (-8, -2): ell(d, *q(s * 17, i), 1.4 * k, 1.4 * k, (200, 205, 215, 255), outline=None)
+        d.rounded_rectangle([v * S for p in (q(-10, -10), q(10, 1)) for v in p], radius=int(3 * S), fill=(90, 96, 108, 255), outline=(8, 8, 12, 255), width=int(2 * S))
+        line(d, [q(-8, -4), q(8, -4)], (90, 200, 255, 255), 2 * k)
     im = shade(im, 85)
     im = speckle(im, rng, int(26 * k * k), [(92, 6, 10, 210), (60, 4, 6, 180), (20, 30, 14, 140)], .5 * k, 1.5 * k)
     return down(im)
@@ -213,7 +330,7 @@ def corpse(kind):
     return out
 
 ids.append(("SPR_ZOMBIE", len(sprites)))
-for kind in range(6):
+for kind in range(12):
     for f in range(4): add(None, zombie(kind, f, 40 + kind))
     add(None, corpse(kind))
 
@@ -240,6 +357,17 @@ def gunner(weapon, jacket, cap, skin=(208, 160, 120, 255)):
         elif weapon == 3:
             for x in (-4, 0, 4): box(x - 1.5, -44, x + 1.5, -18, metal)
             box(-7, -20, 8, 4, gun); box(8, -14, 17, 0, (84, 96, 52, 255)); box(-6, -36, 7, -32, gun)
+        elif weapon == 5:
+            box(-3, -34, 4, 0, metal); box(-5, -38, 6, -32, (206, 120, 30, 255)); box(-12, 2, -3, 20, (190, 60, 40, 255)); box(4, 2, 13, 20, (190, 60, 40, 255))
+            d.line(P(c - 7, c + 4, c, c - 6), fill=(12, 12, 12, 255), width=2 * S)
+        elif weapon == 6:
+            box(-4, -30, 5, 2, (58, 70, 98, 255))
+            for y in (-36, -30, -24): box(-8, y, 9, y + 3, (110, 214, 255, 255))
+            ell(d, c + .5, c - 42, 4.5, 4.5, (190, 240, 255, 255), w=1)
+        elif weapon == 7:
+            box(-2, -34, 3, 6, wood)
+            line(d, [(c - 20, c - 22), (c - 10, c - 32), (c, c - 34), (c + 10, c - 32), (c + 20, c - 22)], gun, 3)
+            d.line(P(c - 20, c - 22, c, c - 14, c + 20, c - 22), fill=(210, 210, 200, 255), width=S); box(0, -44, 1.6, -14, metal)
         else:
             box(-6, -40, 7, 14, (78, 90, 52, 255)); box(-8, -44, 9, -37, gun); box(-8, 10, 9, 16, gun)
             d.polygon(P(c - 5, c - 44, c + .5, c - 47, c + 6, c - 44), fill=(200, 60, 40, 255))
@@ -256,7 +384,7 @@ def angles(img):
         yield img.rotate(-(i - 8) * 10, resample=Image.BICUBIC, center=(img.width / 2, img.height / 2))
 
 ids.append(("SPR_HERO", len(sprites)))
-for w in range(5):
+for w in range(8):
     for a in angles(gunner(w, (58, 88, 120, 255), (178, 44, 36, 255))): add(None, a)
 ids.append(("SPR_MERC", len(sprites)))
 for a in angles(gunner(2, (72, 84, 52, 255), (58, 66, 40, 255))): add(None, a)
@@ -316,7 +444,8 @@ def heart():
 add("SPR_HEART", heart())
 
 ids.append(("SPR_ICON", len(sprites)))
-for w in range(5):
+icons = []
+for w in range(8):
     fig = gunner(w, (0, 0, 0, 0), (0, 0, 0, 0))
     # side view icons drawn separately
     im, d = canvas(84, 34)
@@ -331,9 +460,84 @@ for w in range(5):
     elif w == 3:
         for y in (9, 14, 19): box(44, y, 82, y + 3, gun)
         box(10, 8, 46, 24, dark); box(20, 22, 38, 32, (104, 122, 62, 255)); box(4, 12, 12, 20, gun); box(68, 8, 72, 23, dark)
+    elif w == 5:
+        box(30, 11, 66, 17, gun); box(64, 9, 74, 19, (206, 120, 30, 255)); box(8, 8, 30, 28, (190, 60, 40, 255)); d.polygon(P(73, 9, 83, 4, 80, 14, 83, 22, 73, 19), fill=(255, 150, 30, 255))
+    elif w == 6:
+        box(8, 10, 48, 24, (58, 70, 98, 255)); d.polygon(P(20, 23, 30, 23, 26, 32, 18, 32), fill=dark, outline=(10, 10, 14, 255))
+        for x in (50, 58, 66): box(x, 6, x + 4, 26, (110, 214, 255, 255))
+        ell(d, 77, 16, 5, 5, (200, 245, 255, 255), w=1)
+    elif w == 7:
+        box(6, 14, 70, 20, wood); line(d, [(60, 3), (70, 9), (73, 17), (70, 25), (60, 31)], gun, 3); d.line(P(60, 3, 44, 17, 60, 31), fill=(220, 220, 210, 255), width=S); box(40, 15, 82, 18, gun)
     else:
         box(8, 9, 68, 21, (108, 126, 70, 255)); box(4, 7, 12, 23, dark); d.polygon(P(68, 7, 82, 15, 68, 23), fill=(214, 70, 46, 255), outline=(10, 10, 14, 255)); box(30, 20, 36, 30, dark); box(46, 20, 51, 28, dark)
-    add(None, down(shade(im, 60)))
+    icons.append(down(shade(im, 60))); add(None, icons[-1])
+ids.append(("SPR_MINI_ICON", len(sprites)))
+for im in icons: add(None, im.resize((44, 18), Image.LANCZOS))
+
+# ---------------------------------------------------------------- red barrel, supply crate, abilities, perks
+def red_barrel():
+    im, d = canvas(40, 40)
+    ell(d, 20, 20, 17, 17, (190, 38, 30, 255), w=2); ell(d, 20, 20, 12, 12, (210, 58, 44, 255), w=1.2)
+    d.polygon(P(20, 10, 29, 27, 11, 27), fill=(245, 200, 40, 255), outline=(30, 20, 0, 255)); d.line(P(20, 15, 20, 21), fill=(20, 10, 0, 255), width=2 * S); ell(d, 20, 24.5, 1.3, 1.3, (20, 10, 0, 255), outline=None)
+    return down(shade(im))
+add("SPR_REDBARREL", red_barrel())
+def crate():
+    im, d = canvas(44, 44)
+    d.rounded_rectangle(P(4, 4, 40, 40), radius=4 * S, fill=(156, 110, 52, 255), outline=(30, 18, 6, 255), width=2 * S)
+    d.line(P(7, 7, 37, 37), fill=(96, 64, 28, 255), width=4 * S); d.line(P(37, 7, 7, 37), fill=(96, 64, 28, 255), width=4 * S)
+    d.rectangle(P(15, 15, 29, 29), fill=(40, 120, 60, 255), outline=(8, 30, 14, 255), width=S)
+    d.rectangle(P(20, 17, 24, 27), fill=(240, 240, 230, 255)); d.rectangle(P(17, 20, 27, 24), fill=(240, 240, 230, 255))
+    return down(shade(im))
+add("SPR_CRATE", crate())
+def chute():
+    im, d = canvas(72, 56)
+    d.pieslice(P(4, 2, 68, 60), 180, 360, fill=(214, 208, 190, 255), outline=(40, 36, 30, 255), width=2 * S)
+    d.pieslice(P(24, 2, 48, 60), 180, 360, fill=(200, 70, 50, 255))
+    for x in (6, 24, 48, 66): d.line(P(x, 31, 36, 55), fill=(190, 186, 170, 255), width=S)
+    return down(im)
+add("SPR_CHUTE", chute(), 36, 56)
+
+ids.append(("SPR_ABILITY", len(sprites)))
+for a in range(3):
+    im, d = canvas(36, 36)
+    if a == 0:
+        ell(d, 18, 21, 10, 11, (92, 126, 60, 255), w=2); d.rectangle(P(14, 6, 22, 11), fill=(150, 156, 165, 255)); line(d, [(21, 7), (28, 9), (27, 18)], (190, 195, 205, 255), 2)
+        d.line(P(9, 21, 27, 21), fill=(40, 56, 26, 255), width=S)
+    elif a == 1:
+        d.polygon(P(18, 3, 22, 15, 33, 22, 33, 26, 21, 22, 20, 29, 25, 33, 11, 33, 16, 29, 15, 22, 3, 26, 3, 22, 14, 15), fill=(220, 226, 240, 255), outline=(30, 34, 50, 255))
+    else:
+        ell(d, 18, 18, 14, 14, (70, 150, 220, 255), w=2); ell(d, 18, 18, 10, 10, (214, 240, 255, 255), outline=None)
+        line(d, [(18, 18), (18, 11)], (20, 50, 90, 255), 2); line(d, [(18, 18), (23, 21)], (20, 50, 90, 255), 2)
+    add(None, down(shade(im, 50)))
+
+ids.append(("SPR_PERK", len(sprites)))
+def perk(i):
+    im, d = canvas(64, 64)
+    W3 = (240, 240, 245, 255)
+    if i == 0:
+        d.polygon(P(32, 4, 48, 28, 52, 44, 42, 58, 22, 58, 12, 44, 18, 30, 24, 36), fill=(255, 110, 20, 255), outline=(60, 10, 0, 255)); d.polygon(P(32, 28, 42, 46, 36, 56, 26, 56, 22, 46), fill=(255, 220, 80, 255))
+    elif i == 1:
+        line(d, [(8, 54), (34, 20), (56, 44)], (255, 206, 80, 255), 5); ell(d, 56, 44, 6, 6, W3); line(d, [(20, 14), (50, 14)], (130, 140, 160, 255), 6)
+    elif i == 2:
+        col = (230, 50, 60, 255); ell(d, 22, 24, 14, 14, col, outline=None); ell(d, 42, 24, 14, 14, col, outline=None); d.polygon(P(9, 29, 55, 29, 32, 56), fill=col)
+        d.rectangle(P(28, 20, 36, 44), fill=W3); d.rectangle(P(20, 28, 44, 36), fill=W3)
+    elif i == 3:
+        for x, y in ((22, 42), (42, 42), (32, 22)): ell(d, x, y, 14, 14, (232, 178, 40, 255), outline=(90, 56, 0, 255), w=2); ell(d, x, y, 7, 7, (255, 220, 100, 255), outline=None)
+    elif i == 4:
+        d.arc(P(10, 10, 54, 54), 40, 330, fill=(120, 220, 130, 255), width=7 * S); d.polygon(P(46, 6, 58, 26, 36, 24), fill=(120, 220, 130, 255))
+    elif i == 5:
+        d.rectangle(P(28, 6, 36, 58), fill=(90, 100, 120, 255), outline=(10, 10, 14, 255), width=S); line(d, [(6, 32), (48, 32)], (255, 206, 80, 255), 8); d.polygon(P(44, 20, 62, 32, 44, 44), fill=W3, outline=(10, 10, 14, 255))
+    elif i == 6:
+        for r, col in ((27, (230, 60, 50, 255)), (19, W3), (11, (230, 60, 50, 255))): ell(d, 32, 32, r, r, col, w=1)
+        line(d, [(32, 32), (56, 8)], (255, 206, 80, 255), 5)
+    elif i == 7:
+        for y in (22, 42):
+            line(d, [(4, y), (60, y)], (160, 166, 178, 255), 3)
+            for x in (16, 32, 48): line(d, [(x - 6, y - 7), (x + 6, y + 7)], W3, 3); line(d, [(x + 6, y - 7), (x - 6, y + 7)], W3, 3)
+    else:
+        ell(d, 30, 38, 19, 19, (58, 60, 70, 255), w=3); d.rectangle(P(38, 14, 48, 26), fill=(130, 136, 150, 255)); line(d, [(45, 16), (52, 6)], (200, 160, 90, 255), 3); ell(d, 53, 6, 5, 5, (255, 190, 40, 255), outline=None)
+    return down(shade(im, 60))
+for i in range(9): add(None, perk(i))
 
 # ---------------------------------------------------------------- lettering
 def font_file(*names):

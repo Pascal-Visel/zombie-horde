@@ -9,6 +9,7 @@ pub const S_PLAY: u32 = 1
 pub const S_SHOP: u32 = 2
 pub const S_PAUSE: u32 = 3
 pub const S_OVER: u32 = 4
+pub const S_PERK: u32 = 5
 
 pub const Z_WALKER: u32 = 0
 pub const Z_RUNNER: u32 = 1
@@ -16,8 +17,36 @@ pub const Z_BRUTE: u32 = 2
 pub const Z_SPITTER: u32 = 3
 pub const Z_EXPLODER: u32 = 4
 pub const Z_BOSS: u32 = 5
+pub const Z_SHIELD: u32 = 6
+pub const Z_SCREAMER: u32 = 7
+pub const Z_SPLITTER: u32 = 8
+pub const Z_MINI: u32 = 9
+pub const Z_BROOD: u32 = 10
+pub const Z_COLOSSUS: u32 = 11
 
-pub const WEAPONS: u64 = 5
+pub const EVENT_NONE: u32 = 0
+pub const EVENT_BLOODMOON: u32 = 1
+pub const EVENT_BLACKOUT: u32 = 2
+pub const EVENT_STORM: u32 = 3
+
+pub const B_NORMAL: u32 = 0
+pub const B_ROCKET: u32 = 1
+pub const B_FLAME: u32 = 2
+pub const B_ARROW: u32 = 3
+pub const B_GRENADE: u32 = 4
+
+pub const P_FIRE: u64 = 0
+pub const P_BOUNCE: u64 = 1
+pub const P_LIFE: u64 = 2
+pub const P_GOLD: u64 = 3
+pub const P_RELOAD: u64 = 4
+pub const P_PIERCE: u64 = 5
+pub const P_CRIT: u64 = 6
+pub const P_WIRE: u64 = 7
+pub const P_DEMO: u64 = 8
+pub const PERKS: u64 = 9
+
+pub const WEAPONS: u64 = 8
 pub const MAX_LV: u32 = 5
 pub const HELPER_MAX: u32 = 4
 
@@ -36,6 +65,9 @@ pub const A_SWITCH: u32 = 12
 pub const A_TAB: u32 = 13
 pub const A_RETRY: u32 = 14
 pub const A_SHOP: u32 = 15
+pub const A_PERK: u32 = 16
+pub const A_ABILITY: u32 = 17
+pub const A_PAGE: u32 = 18
 
 pub const SFX_PISTOL: u32 = 0
 pub const SFX_SHOTGUN: u32 = 1
@@ -47,6 +79,10 @@ pub const SFX_HURT: u32 = 6
 pub const SFX_BUY: u32 = 7
 pub const SFX_RELOAD: u32 = 8
 pub const SFX_BOSS: u32 = 9
+pub const SFX_THUNDER: u32 = 10
+pub const SFX_ZAP: u32 = 11
+pub const SFX_FLAME: u32 = 12
+pub const SFX_BOW: u32 = 13
 
 /// Everything that survives closing the app.
 @derive(std.Json)
@@ -63,14 +99,54 @@ pub struct Save {
     pub wall_hp: i64
     pub started: bool
     pub muted: bool
+    pub perks: Vec<u32>
+    /// Perks on offer after a won wave; kept so closing the app does not lose the choice.
+    pub offer: Vec<u64>
+}
+
+/// The save of version 1.0, read once so an update keeps the progress.
+@derive(std.Json)
+pub struct SaveV1 {
+    pub wave: u32
+    pub best: u32
+    pub coins: u64
+    pub kills: u64
+    pub weapon_lv: Vec<u32>
+    pub weapon: u64
+    pub merc: Vec<u32>
+    pub turret: Vec<u32>
+    pub wall_lv: u32
+    pub wall_hp: i64
+    pub started: bool
+    pub muted: bool
+}
+
+pub fn Save.from_v1(old: zombie.SaveV1) -> zombie.Save {
+    let save = zombie.Save.new()
+    save.wave = old.wave
+    save.best = old.best
+    save.coins = old.coins
+    save.kills = old.kills
+    for i in 0..std.num.min<u64>(old.weapon_lv.len(), zombie.WEAPONS) { save.weapon_lv[i] = old.weapon_lv[i] }
+    save.weapon = old.weapon
+    if old.merc.len() == 2 && old.turret.len() == 2 {
+        save.merc = [old.merc[0], old.merc[1]]
+        save.turret = [old.turret[0], old.turret[1]]
+    }
+    save.wall_lv = old.wall_lv
+    save.wall_hp = old.wall_hp
+    save.started = old.started
+    save.muted = old.muted
+    save
 }
 
 pub fn Save.new() -> zombie.Save {
     zombie.Save {
         wave: 1, best: 1, coins: 0, kills: 0,
-        weapon_lv: [1u32, 0, 0, 0, 0], weapon: 0,
+        weapon_lv: [1u32, 0, 0, 0, 0, 0, 0, 0], weapon: 0,
         merc: [0u32, 0], turret: [0u32, 0],
         wall_lv: 0, wall_hp: 100, started: false, muted: false,
+        perks: [0u32, 0, 0, 0, 0, 0, 0, 0, 0], offer: [],
     }
 }
 
@@ -85,6 +161,8 @@ pub struct Zed {
     pub anim: u32
     pub cool: u32
     pub drift: f32
+    pub shield: f32
+    pub burn: u32
 }
 
 @derive(Copy)
@@ -95,7 +173,8 @@ pub struct Bullet {
     pub vy: f32
     pub dmg: f32
     pub pierce: u32
-    pub rocket: bool
+    pub kind: u32
+    pub bounce: u32
     pub last: u64
     pub ttl: u32
 }
@@ -121,6 +200,22 @@ pub struct Blast { pub x: f32, pub y: f32, pub r: f32, pub age: u32 }
 /// An acid ball from a spitter.
 @derive(Copy)
 pub struct Acid { pub x: f32, pub y: f32, pub vx: f32, pub vy: f32 }
+
+/// Something on the field to shoot at: a red barrel (kind 0) or a supply crate (kind 1).
+@derive(Copy)
+pub struct Prop { pub x: f32, pub y: f32, pub kind: u32, pub z: f32, pub ttl: u32 }
+
+/// A stretch of lightning.
+@derive(Copy)
+pub struct Arc { pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32, pub age: u32 }
+
+/// An explosion that goes off a little later (air strike).
+@derive(Copy)
+pub struct Fuse { pub x: f32, pub y: f32, pub delay: u32 }
+
+/// Floating reward text: 0 coins, 1 barricade, 2 abilities ready.
+@derive(Copy)
+pub struct Note { pub x: f32, pub y: f32, pub what: u32, pub amount: u64, pub age: u32 }
 
 /// A mark burned into the ground: a corpse or a blood splat.
 @derive(Copy)
@@ -165,6 +260,17 @@ pub struct Game {
     pub dirty: bool
     /// "New game" was tapped once and waits for a second tap before wiping progress.
     pub confirm: bool
+    pub event: u32
+    pub lightning: u32
+    pub props: Vec<zombie.Prop>
+    pub crate_in: u32
+    pub arcs: Vec<zombie.Arc>
+    pub fuses: Vec<zombie.Fuse>
+    pub notes: Vec<zombie.Note>
+    pub ab_cool: Vec<u32>
+    pub slow: u32
+    pub page: u32
+    pub ground_loc: u64
 }
 
 pub fn Game.new(move save: zombie.Save) -> zombie.Game {
@@ -175,6 +281,8 @@ pub fn Game.new(move save: zombie.Save) -> zombie.Game {
         aim_x: 200.0, aim_y: 300.0, aiming: false, angle: 0.0, ammo: 12, reload: 0, cooldown: 0, flash: 0,
         merc_cool: [0u32, 0], merc_angle: [0.0f32, 0.0], turret_cool: [0u32, 0], turret_angle: [0.0f32, 0.0],
         shake: 0.0, hurt: 0, banner: 0, earned: 0, clear_ground: true, dirty: false, confirm: false,
+        event: 0, lightning: 0, props: [], crate_in: 500, arcs: [], fuses: [], notes: [],
+        ab_cool: [0u32, 0, 0], slow: 0, page: 0, ground_loc: 0,
     }
 }
 
@@ -189,16 +297,17 @@ pub fn Game.turret_x(i: u64) -> f32 { if i == 0 { 38.0 } else { 362.0 } }
 
 pub fn Game.max_wall(g: zombie.Game) -> i64 { 100 + 60 * g.save.wall_lv.to_i64() }
 
-pub fn weapon_mag(w: u64) -> u32 { if w == 0 { 12 } else if w == 1 { 6 } else if w == 2 { 30 } else if w == 3 { 120 } else { 3 } }
-priv fn weapon_delay(w: u64) -> u32 { if w == 0 { 8 } else if w == 1 { 20 } else if w == 2 { 4 } else if w == 3 { 2 } else { 26 } }
-pub fn weapon_reload(w: u64) -> u32 { if w == 0 { 28 } else if w == 1 { 42 } else if w == 2 { 40 } else if w == 3 { 70 } else { 55 } }
-priv fn weapon_damage(w: u64) -> f32 { if w == 0 { 16.0 } else if w == 1 { 11.0 } else if w == 2 { 17.0 } else if w == 3 { 18.0 } else { 140.0 } }
+pub fn weapon_mag(w: u64) -> u32 { if w == 0 { 12 } else if w == 1 { 6 } else if w == 2 { 30 } else if w == 3 { 120 } else if w == 4 { 3 } else if w == 5 { 100 } else if w == 6 { 20 } else { 5 } }
+fn weapon_delay(w: u64) -> u32 { if w == 0 { 8 } else if w == 1 { 20 } else if w == 2 { 4 } else if w == 3 { 2 } else if w == 4 { 26 } else if w == 5 { 2 } else if w == 6 { 11 } else { 17 } }
+pub fn weapon_reload(w: u64) -> u32 { if w == 0 { 28 } else if w == 1 { 42 } else if w == 2 { 40 } else if w == 3 { 70 } else if w == 4 { 55 } else if w == 5 { 60 } else if w == 6 { 55 } else { 42 } }
+fn weapon_damage(w: u64) -> f32 { if w == 0 { 16.0 } else if w == 1 { 11.0 } else if w == 2 { 17.0 } else if w == 3 { 18.0 } else if w == 4 { 140.0 } else if w == 5 { 7.0 } else if w == 6 { 34.0 } else { 120.0 } }
 
 pub fn weapon_name(w: u64) -> str {
-    if w == 0 { "Pistole" } else if w == 1 { "Schrotflinte" } else if w == 2 { "Sturmgewehr" } else if w == 3 { "Minigun" } else { "Raketenwerfer" }
+    if w == 0 { "Pistole" } else if w == 1 { "Schrotflinte" } else if w == 2 { "Sturmgewehr" } else if w == 3 { "Minigun" }
+    else if w == 4 { "Raketenwerfer" } else if w == 5 { "Flammenwerfer" } else if w == 6 { "Blitzkanone" } else { "Armbrust" }
 }
 
-priv fn weapon_price(w: u64) -> u64 { if w == 1 { 350 } else if w == 2 { 900 } else if w == 3 { 2400 } else { 4800 } }
+fn weapon_price(w: u64) -> u64 { if w == 1 { 350 } else if w == 2 { 900 } else if w == 3 { 2400 } else if w == 4 { 4800 } else if w == 5 { 3000 } else if w == 6 { 6500 } else { 1500 } }
 
 /// Price of buying or upgrading weapon `w`; `.None` when maxed.
 pub fn Game.weapon_cost(g: zombie.Game, w: u64) -> Option<u64> {
@@ -229,30 +338,46 @@ pub fn Game.repair_cost(g: zombie.Game) -> u64 {
 
 pub fn wave_size(wave: u32) -> u32 { std.num.min<u32>(8 + wave * 3, 90) }
 
-priv fn zed_hp(kind: u32, wave: u32) -> f32 {
-    let base: f32 = if kind == 0 { 30.0 } else if kind == 1 { 20.0 } else if kind == 2 { 150.0 } else if kind == 3 { 44.0 } else if kind == 4 { 36.0 } else { 900.0 }
+pub fn location(wave: u32) -> u64 { (((wave - 1) / 3) % 4).to_u64() }
+
+pub fn is_boss(kind: u32) -> bool { kind == zombie.Z_BOSS || kind == zombie.Z_BROOD || kind == zombie.Z_COLOSSUS }
+
+pub fn boss_name(kind: u32) -> str { if kind == zombie.Z_BROOD { "BRUTMUTTER" } else if kind == zombie.Z_COLOSSUS { "KOLOSS" } else { "SCHLÄCHTER" } }
+
+pub fn zed_hp(kind: u32, wave: u32) -> f32 {
+    let base: f32 = if kind == 0 { 30.0 } else if kind == 1 { 20.0 } else if kind == 2 { 150.0 } else if kind == 3 { 44.0 } else if kind == 4 { 36.0 }
+        else if kind == 5 { 900.0 } else if kind == 6 { 40.0 } else if kind == 7 { 50.0 } else if kind == 8 { 70.0 } else if kind == 9 { 12.0 } else if kind == 10 { 850.0 } else { 1400.0 }
     let w = wave.to_f32() - 1.0
     base * (1.0 + 0.14 * w + 0.012 * w * w)
 }
-priv fn zed_speed(kind: u32) -> f32 { if kind == 0 { 1.15 } else if kind == 1 { 2.5 } else if kind == 2 { 0.7 } else if kind == 3 { 1.0 } else if kind == 4 { 1.45 } else { 0.5 } }
-pub fn zed_radius(kind: u32) -> f32 { if kind == 0 { 20.0 } else if kind == 1 { 17.0 } else if kind == 2 { 31.0 } else if kind == 3 { 21.0 } else if kind == 4 { 23.0 } else { 62.0 } }
-priv fn zed_bite(kind: u32) -> i64 { if kind == 2 { 14 } else if kind == 5 { 30 } else if kind == 4 { 34 } else { 5 } }
-priv fn zed_reward(kind: u32) -> u64 { if kind == 0 { 7 } else if kind == 1 { 8 } else if kind == 2 { 24 } else if kind == 3 { 14 } else if kind == 4 { 12 } else { 300 } }
+fn zed_speed(kind: u32) -> f32 {
+    if kind == 0 { 1.15 } else if kind == 1 { 2.5 } else if kind == 2 { 0.7 } else if kind == 3 { 1.0 } else if kind == 4 { 1.45 }
+    else if kind == 5 { 0.5 } else if kind == 6 { 0.9 } else if kind == 7 { 1.0 } else if kind == 8 { 0.95 } else if kind == 9 { 2.1 } else if kind == 10 { 0.4 } else { 0.38 }
+}
+pub fn zed_radius(kind: u32) -> f32 {
+    if kind == 0 { 20.0 } else if kind == 1 { 17.0 } else if kind == 2 { 31.0 } else if kind == 3 { 21.0 } else if kind == 4 { 23.0 }
+    else if kind == 5 { 62.0 } else if kind == 6 { 22.0 } else if kind == 7 { 20.0 } else if kind == 8 { 28.0 } else if kind == 9 { 12.0 } else { 62.0 }
+}
+fn zed_bite(kind: u32) -> i64 { if kind == 2 { 14 } else if kind == 5 { 30 } else if kind == 4 { 34 } else if kind == 10 { 22 } else if kind == 11 { 45 } else if kind == 9 { 2 } else { 5 } }
+fn zed_reward(kind: u32) -> u64 {
+    if kind == 0 { 7 } else if kind == 1 { 8 } else if kind == 2 { 24 } else if kind == 3 { 14 } else if kind == 4 { 12 }
+    else if kind == 6 { 16 } else if kind == 7 { 20 } else if kind == 8 { 18 } else if kind == 9 { 2 } else { 320 }
+}
 
 // ----------------------------------------------------------------- helpers
 
-priv fn Game.random(mut g: zombie.Game, n: u64) -> u64 {
+fn Game.random(mut g: zombie.Game, n: u64) -> u64 {
     g.seed = (g.seed * 1103515245 + 12345) % 2147483648
     (g.seed / 65536) % n
 }
-priv fn Game.frand(mut g: zombie.Game, lo: f32, hi: f32) -> f32 {
+fn Game.frand(mut g: zombie.Game, lo: f32, hi: f32) -> f32 {
     lo + (hi - lo) * (g.random(1000).to_f32() / 999.0)
 }
-priv fn Game.sound(mut g: zombie.Game, id: u32) {
+fn Game.sound(mut g: zombie.Game, id: u32) {
     if !g.save.muted && g.sfx.len() < 8 { g.sfx.push(id) }
 }
 
-priv fn Game.burst(mut g: zombie.Game, x: f32, y: f32, n: u64, speed: f32, r: u32, gr: u32, b: u32, glow: bool) {
+fn Game.burst(mut g: zombie.Game, x: f32, y: f32, n: u64, speed: f32, r: u32, gr: u32, b: u32, glow: bool) {
     for _i in 0..n {
         if g.sparks.len() >= 260 { return }
         let a = g.frand(0.0, 6.283)
@@ -263,13 +388,13 @@ priv fn Game.burst(mut g: zombie.Game, x: f32, y: f32, n: u64, speed: f32, r: u3
     }
 }
 
-priv fn Game.stamp(mut g: zombie.Game, sprite: u64, x: f32, y: f32) {
+fn Game.stamp(mut g: zombie.Game, sprite: u64, x: f32, y: f32) {
     if g.stamps.len() < 40 { g.stamps.push(zombie.Stamp { sprite, x, y }) }
 }
 
 // ----------------------------------------------------------------- flow
 
-priv fn Game.reset_field(mut g: zombie.Game) {
+fn Game.reset_field(mut g: zombie.Game) {
     g.zeds = []
     g.ids = []
     g.bullets = []
@@ -283,6 +408,13 @@ priv fn Game.reset_field(mut g: zombie.Game) {
     g.shake = 0.0
     g.hurt = 0
     g.ammo = weapon_mag(g.save.weapon)
+    g.props = []
+    g.arcs = []
+    g.fuses = []
+    g.notes = []
+    g.slow = 0
+    g.lightning = 0
+    g.event = zombie.EVENT_NONE
 }
 
 pub fn Game.start_wave(mut g: zombie.Game) {
@@ -292,6 +424,8 @@ pub fn Game.start_wave(mut g: zombie.Game) {
     g.screen = zombie.S_PLAY
     g.to_spawn = wave_size(g.save.wave)
     g.spawn_in = 30
+    g.roll_event()
+    g.place_props()
     g.boss_pending = g.save.wave % 5 == 0
     g.banner = 60
     g.earned = 0
@@ -313,12 +447,18 @@ pub fn Game.action(mut g: zombie.Game, act: u32, arg: u64) {
         g.start_wave()
     } else if act == zombie.A_CONTINUE {
         g.clear_ground = true
-        g.screen = zombie.S_SHOP
+        g.screen = if g.save.offer.len() > 0 { zombie.S_PERK } else { zombie.S_SHOP }
     } else if act == zombie.A_SOUND {
         g.save.muted = !g.save.muted
         g.dirty = true
     } else if act == zombie.A_TAB {
         g.tab = arg.to_u32()
+    } else if act == zombie.A_PERK {
+        g.take_perk(arg)
+    } else if act == zombie.A_ABILITY {
+        g.use_ability(arg)
+    } else if act == zombie.A_PAGE {
+        g.page = (g.page + 1) % 2
     } else if act == zombie.A_NEXT {
         g.start_wave()
     } else if act == zombie.A_PAUSE {
@@ -352,7 +492,7 @@ pub fn Game.action(mut g: zombie.Game, act: u32, arg: u64) {
     }
 }
 
-priv fn Game.buy(mut g: zombie.Game, act: u32, arg: u64) {
+fn Game.buy(mut g: zombie.Game, act: u32, arg: u64) {
     if act == zombie.A_WEAPON {
         let owned = g.save.weapon_lv[arg] > 0
         if owned && g.save.weapon != arg {
@@ -393,13 +533,16 @@ priv fn Game.buy(mut g: zombie.Game, act: u32, arg: u64) {
 
 // ----------------------------------------------------------------- spawning
 
-priv fn Game.pick_kind(mut g: zombie.Game) -> u32 {
+fn Game.pick_kind(mut g: zombie.Game) -> u32 {
     let w = g.save.wave
     let roll = g.random(100)
-    if w >= 6 && roll < 12 { zombie.Z_SPITTER }
-    else if w >= 4 && roll < 24 { zombie.Z_EXPLODER }
-    else if w >= 3 && roll < 36 { zombie.Z_BRUTE }
-    else if w >= 2 && roll < 58 { zombie.Z_RUNNER }
+    if w >= 8 && roll < 7 { zombie.Z_SPLITTER }
+    else if w >= 7 && roll < 13 { zombie.Z_SCREAMER }
+    else if w >= 5 && roll < 22 { zombie.Z_SHIELD }
+    else if w >= 6 && roll < 31 { zombie.Z_SPITTER }
+    else if w >= 4 && roll < 41 { zombie.Z_EXPLODER }
+    else if w >= 3 && roll < 51 { zombie.Z_BRUTE }
+    else if w >= 2 && roll < 70 { zombie.Z_RUNNER }
     else { zombie.Z_WALKER }
 }
 
@@ -407,42 +550,51 @@ pub fn Game.add_zed(mut g: zombie.Game, kind: u32, x: f32, y: f32) {
     let hp = zed_hp(kind, g.save.wave)
     let anim = g.random(16).to_u32()
     let drift = g.frand(-0.22, 0.22)
-    g.zeds.push(zombie.Zed { x, y, kind, hp, max: hp, hit: 0, anim, cool: 0, drift })
+    let shield: f32 = if kind == zombie.Z_SHIELD { hp * 1.8 } else { 0.0 }
+    g.zeds.push(zombie.Zed { x, y, kind, hp, max: hp, hit: 0, anim, cool: 0, drift, shield, burn: 0 })
     g.ids.push(g.next_id)
     g.next_id += 1
 }
 
-priv fn Game.spawn(mut g: zombie.Game) {
-    if g.spawn_in > 0 { g.spawn_in -= 1; return }
+fn Game.spawn(mut g: zombie.Game) {
+    if g.spawn_in > 0 {
+        if g.slow == 0 || g.tick % 3 == 0 { g.spawn_in -= 1 }
+        return
+    }
     if g.boss_pending && g.to_spawn <= wave_size(g.save.wave) / 2 {
         g.boss_pending = false
-        g.add_zed(zombie.Z_BOSS, 200.0, -20.0)
+        let turn = (g.save.wave / 5 + 2) % 3
+        g.add_zed(if turn == 0 { zombie.Z_BOSS } else if turn == 1 { zombie.Z_BROOD } else { zombie.Z_COLOSSUS }, 200.0, -20.0)
         g.sound(zombie.SFX_BOSS)
         g.shake = 9.0
     }
-    if g.to_spawn == 0 || g.zeds.len() >= 42 { return }
+    if g.to_spawn == 0 || g.zeds.len() >= 44 { return }
     g.to_spawn -= 1
     let kind = g.pick_kind()
     let x = g.frand(62.0, 338.0)
     g.add_zed(kind, x, -20.0)
     let gap = if g.save.wave < 14 { 34 - g.save.wave * 2 } else { 6 }
     g.spawn_in = gap + g.random(10).to_u32()
+    if g.event == zombie.EVENT_BLOODMOON { g.spawn_in = g.spawn_in * 2 / 3 }
 }
 
 // ----------------------------------------------------------------- shooting
 
-priv fn Game.shoot(mut g: zombie.Game, x: f32, y: f32, angle: f32, speed: f32, dmg: f32, pierce: u32, rocket: bool) {
-    if g.bullets.len() >= 90 { return }
+fn Game.shoot(mut g: zombie.Game, x: f32, y: f32, angle: f32, speed: f32, dmg: f32, pierce: u32, kind: u32) {
+    if g.bullets.len() >= 130 { return }
     let vx = std.f32.sin(angle) * speed
     let vy = -std.f32.cos(angle) * speed
-    g.bullets.push(zombie.Bullet { x, y, vx, vy, dmg, pierce, rocket, last: 0, ttl: 60 })
+    let bounce = if kind == zombie.B_NORMAL { g.save.perks[zombie.P_BOUNCE] } else { 0 }
+    let extra = if kind == zombie.B_NORMAL || kind == zombie.B_ARROW { g.save.perks[zombie.P_PIERCE] } else { 0 }
+    let ttl: u32 = if kind == zombie.B_FLAME { 13 } else { 60 }
+    g.bullets.push(zombie.Bullet { x, y, vx, vy, dmg, pierce: pierce + extra, kind, bounce, last: 0, ttl })
 }
 
 pub fn angle_to(fx: f32, fy: f32, tx: f32, ty: f32) -> f32 {
     std.f32.clamp(std.f32.atan2(tx - fx, fy - ty), -1.39, 1.39)
 }
 
-priv fn Game.hero_fire(mut g: zombie.Game) {
+fn Game.hero_fire(mut g: zombie.Game) {
     let w = g.save.weapon
     if g.cooldown > 0 { g.cooldown -= 1 }
     if g.flash > 0 { g.flash -= 1 }
@@ -452,7 +604,7 @@ priv fn Game.hero_fire(mut g: zombie.Game) {
         return
     }
     if g.ammo == 0 {
-        g.reload = weapon_reload(w)
+        g.reload = weapon_reload(w) * (10 - 2 * g.save.perks[zombie.P_RELOAD]) / 10
         g.sound(zombie.SFX_RELOAD)
         return
     }
@@ -471,30 +623,43 @@ priv fn Game.hero_fire(mut g: zombie.Game) {
     if w == 1 {
         for i in 0..8u64 {
             let a = g.angle + (i.to_f32() - 3.5) * 0.055 + g.frand(-0.02, 0.02)
-            g.shoot(mx, my, a, 20.0, dmg, 0, false)
+            g.shoot(mx, my, a, 20.0, dmg, 0, zombie.B_NORMAL)
         }
         g.shake = std.f32.max(g.shake, 4.0)
         g.sound(zombie.SFX_SHOTGUN)
     } else if w == 4 {
-        g.shoot(mx, my, g.angle, 11.0, dmg, 0, true)
+        g.shoot(mx, my, g.angle, 11.0, dmg, 0, zombie.B_ROCKET)
         g.shake = std.f32.max(g.shake, 5.0)
         g.sound(zombie.SFX_ROCKET)
+    } else if w == 5 {
+        for _i in 0..2u64 {
+            let a = g.angle + g.frand(-0.17, 0.17)
+            let speed = g.frand(9.0, 13.0)
+            g.shoot(mx, my, a, speed, dmg, 3, zombie.B_FLAME)
+        }
+        if g.tick % 5 == 0 { g.sound(zombie.SFX_FLAME) }
+    } else if w == 6 {
+        g.zap(mx, my, dmg, 2 + lv)
+        g.sound(zombie.SFX_ZAP)
+    } else if w == 7 {
+        g.shoot(mx, my, g.angle, 26.0, dmg, 4, zombie.B_ARROW)
+        g.sound(zombie.SFX_BOW)
     } else {
         let spread: f32 = if w == 3 { 0.075 } else if w == 2 { 0.03 } else { 0.008 }
         let a = g.angle + g.frand(-spread, spread)
-        g.shoot(mx, my, a, 24.0, dmg, if w == 2 && lv >= 3 { 1 } else { 0 }, false)
+        g.shoot(mx, my, a, 24.0, dmg, if w == 2 && lv >= 3 { 1 } else { 0 }, zombie.B_NORMAL)
         if w == 3 { g.shake = std.f32.max(g.shake, 1.6) }
         g.sound(if w == 0 { zombie.SFX_PISTOL } else { zombie.SFX_RIFLE })
     }
     // Shell casing.
-    if g.sparks.len() < 260 {
+    if w <= 3 && g.sparks.len() < 260 {
         let vx = g.frand(1.5, 4.0)
         g.sparks.push(zombie.Spark { x: 210.0, y: g.hero_y(), vx, vy: -1.0, life: 10, size: 1.6, r: 220, g: 170, b: 60, glow: false })
     }
 }
 
 /// Index of the zombie nearest to the wall within `range` of a helper.
-priv fn Game.pick_target(g: zombie.Game, x: f32, y: f32, range: f32) -> Option<u64> {
+fn Game.pick_target(g: zombie.Game, x: f32, y: f32, range: f32) -> Option<u64> {
     let best: Option<u64> = .None
     let best_y: f32 = -1.0
     for i in 0..g.zeds.len() {
@@ -507,7 +672,7 @@ priv fn Game.pick_target(g: zombie.Game, x: f32, y: f32, range: f32) -> Option<u
     best
 }
 
-priv fn Game.helpers_fire(mut g: zombie.Game) {
+fn Game.helpers_fire(mut g: zombie.Game) {
     for i in 0..2u64 {
         let lv = g.save.merc[i]
         if g.merc_cool[i] > 0 { g.merc_cool[i] -= 1 }
@@ -517,7 +682,7 @@ priv fn Game.helpers_fire(mut g: zombie.Game) {
             g.merc_angle[i] = a
             if g.merc_cool[i] == 0 {
                 g.merc_cool[i] = 24 - 3 * lv
-                g.shoot(Game.merc_x(i) + std.f32.sin(a) * 36.0, g.hero_y() - std.f32.cos(a) * 36.0, a, 22.0, 8.0 + 5.0 * lv.to_f32(), 0, false)
+                g.shoot(Game.merc_x(i) + std.f32.sin(a) * 36.0, g.hero_y() - std.f32.cos(a) * 36.0, a, 22.0, 8.0 + 5.0 * lv.to_f32(), 0, zombie.B_NORMAL)
             }
         }
         let tlv = g.save.turret[i]
@@ -529,7 +694,7 @@ priv fn Game.helpers_fire(mut g: zombie.Game) {
             g.turret_angle[i] = a
             if g.turret_cool[i] == 0 {
                 g.turret_cool[i] = 12 - 2 * std.num.min<u32>(tlv, 4)
-                g.shoot(Game.turret_x(i) + std.f32.sin(a) * 30.0, ty - std.f32.cos(a) * 30.0, a, 22.0, 5.0 + 3.0 * tlv.to_f32(), 0, false)
+                g.shoot(Game.turret_x(i) + std.f32.sin(a) * 30.0, ty - std.f32.cos(a) * 30.0, a, 22.0, 5.0 + 3.0 * tlv.to_f32(), 0, zombie.B_NORMAL)
             }
         }
     }
@@ -537,7 +702,7 @@ priv fn Game.helpers_fire(mut g: zombie.Game) {
 
 // ----------------------------------------------------------------- damage
 
-priv fn Game.explode(mut g: zombie.Game, x: f32, y: f32, r: f32, dmg: f32) {
+fn Game.explode(mut g: zombie.Game, x: f32, y: f32, r: f32, dmg: f32) {
     if g.blasts.len() < 10 { g.blasts.push(zombie.Blast { x, y, r, age: 0 }) }
     g.burst(x, y, 22, 7.0, 255, 150, 40, true)
     g.burst(x, y, 14, 4.0, 60, 52, 48, false)
@@ -546,14 +711,13 @@ priv fn Game.explode(mut g: zombie.Game, x: f32, y: f32, r: f32, dmg: f32) {
     for i in 0..g.zeds.len() {
         let z = g.zeds[i]
         if z.hp > 0.0 && std.f32.hypot(z.x - x, z.y - y) <= r + zed_radius(z.kind) {
-            g.zeds[i].hp = z.hp - dmg
-            g.zeds[i].hit = 3
+            g.hurt_zed(i, dmg, true)
         }
     }
 }
 
 /// Distance from a point to the segment a bullet covered this tick.
-priv fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let dx = bx - ax
     let dy = by - ay
     let len = dx * dx + dy * dy
@@ -561,13 +725,45 @@ priv fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -
     std.f32.hypot(px - ax - dx * t, py - ay - dy * t)
 }
 
-priv fn Game.move_bullets(mut g: zombie.Game) {
+/// Applies damage; a riot shield soaks everything that does not go through it.
+fn Game.hurt_zed(mut g: zombie.Game, i: u64, dmg: f32, through: bool) {
+    let z = g.zeds[i]
+    z.hit = 3
+    if z.shield > 0.0 && !through {
+        z.shield -= dmg
+        if z.shield <= 0.0 {
+            // The shield is gone: from now on an ordinary walker.
+            z.kind = zombie.Z_WALKER
+            z.shield = 0.0
+            g.burst(z.x, z.y + 14.0, 12, 5.0, 150, 170, 200, false)
+        } else {
+            g.burst(z.x, z.y + 16.0, 2, 4.0, 255, 220, 140, true)
+        }
+    } else {
+        z.hp -= dmg
+    }
+    g.zeds[i] = z
+}
+
+fn Game.move_bullets(mut g: zombie.Game) {
     let kept: Vec<zombie.Bullet> = []
     let old = std.mem.take(mut g.bullets)
     for first in old {
         let b = first
         let nx = b.x + b.vx
         let ny = b.y + b.vy
+        if b.kind == zombie.B_GRENADE {
+            b.x = nx
+            b.y = ny
+            b.ttl -= 1
+            if b.ttl == 0 { g.explode(b.x, b.y, 105.0, b.dmg); continue }
+            kept.push(b)
+            continue
+        }
+        if g.hit_prop(b.x, b.y, nx, ny) && b.kind != zombie.B_FLAME {
+            if b.kind == zombie.B_ROCKET { g.explode(nx, ny, 78.0, b.dmg) }
+            continue
+        }
         let found: Option<u64> = .None
         for i in 0..g.zeds.len() {
             let z = g.zeds[i]
@@ -579,26 +775,51 @@ priv fn Game.move_bullets(mut g: zombie.Game) {
         }
         if found is .Some(i) {
             let z = g.zeds[i]
-            if b.rocket {
+            if b.kind == zombie.B_ROCKET {
                 g.explode(z.x, z.y, 78.0, b.dmg)
                 continue
             }
-            g.zeds[i].hp = z.hp - b.dmg
-            g.zeds[i].hit = 3
+            let dmg = b.dmg
+            if g.save.perks[zombie.P_CRIT] > 0 && g.random(100) < 12 * g.save.perks[zombie.P_CRIT].to_u64() {
+                dmg = dmg * 3.0
+                g.burst(z.x, z.y, 3, 6.0, 255, 240, 120, true)
+            }
+            g.hurt_zed(i, dmg, b.kind == zombie.B_FLAME || b.kind == zombie.B_ARROW)
+            let fire = g.save.perks[zombie.P_FIRE]
+            if b.kind == zombie.B_FLAME { g.zeds[i].burn = std.num.max<u32>(g.zeds[i].burn, 45) }
+            else if fire > 0 { g.zeds[i].burn = std.num.max<u32>(g.zeds[i].burn, 30 + 30 * fire) }
             // Knockback; the heavy ones shrug it off.
-            if z.kind != zombie.Z_BOSS && z.kind != zombie.Z_BRUTE { g.zeds[i].y = z.y - 2.5 }
-            g.burst(z.x, z.y, 4, 4.5, 150, 12, 16, false)
-            if b.pierce == 0 { continue }
-            b.pierce -= 1
+            if b.kind != zombie.B_FLAME {
+                if !is_boss(z.kind) && z.kind != zombie.Z_BRUTE { g.zeds[i].y = z.y - 2.5 }
+                g.burst(z.x, z.y, 4, 4.5, 150, 12, 16, false)
+            }
             b.last = g.ids[i]
+            if b.pierce > 0 {
+                b.pierce -= 1
+            } else if b.bounce > 0 && g.nearest(z.x, z.y, 160.0, g.ids[i]) is .Some(t) {
+                // Ricochet toward the next one.
+                let other = g.zeds[t]
+                let dx = other.x - z.x
+                let dy = other.y - z.y
+                let len = std.f32.hypot(dx, dy) + 0.001
+                b.bounce -= 1
+                b.vx = dx / len * 22.0
+                b.vy = dy / len * 22.0
+                b.x = z.x
+                b.y = z.y
+                kept.push(b)
+                continue
+            } else {
+                continue
+            }
         }
         b.x = nx
         b.y = ny
         b.ttl -= 1
-        if b.ttl == 0 || b.x < -20.0 || b.x > 420.0 || b.y < -30.0 {
+        if b.ttl == 0 || b.x < -20.0 || b.x > 420.0 || b.y < -30.0 || b.y > g.h {
             continue
         }
-        if b.rocket && g.sparks.len() < 260 {
+        if b.kind == zombie.B_ROCKET && g.sparks.len() < 260 {
             g.sparks.push(zombie.Spark { x: b.x - b.vx, y: b.y - b.vy, vx: 0.0, vy: 0.6, life: 10, size: 3.2, r: 255, g: 140, b: 50, glow: true })
         }
         kept.push(b)
@@ -606,39 +827,63 @@ priv fn Game.move_bullets(mut g: zombie.Game) {
     g.bullets = move kept
 }
 
-priv fn Game.damage_wall(mut g: zombie.Game, n: i64) {
+fn Game.damage_wall(mut g: zombie.Game, n: i64) {
     g.save.wall_hp -= n
     g.hurt = 8
     g.shake = std.f32.max(g.shake, 3.0)
     g.sound(zombie.SFX_HURT)
 }
 
-priv fn Game.move_zeds(mut g: zombie.Game) {
+fn Game.move_zeds(mut g: zombie.Game) {
     let stop = g.wall_y() - 14.0
+    let screamers: Vec<zombie.Zed> = []
+    for z in g.zeds { if z.kind == zombie.Z_SCREAMER && z.hp > 0.0 { screamers.push(z) } }
+    let pace: f32 = if g.slow > 0 { 0.35 } else { 1.0 }
+    let burn_damage = 0.3 + zed_hp(zombie.Z_WALKER, g.save.wave) * 0.012
     for i in 0..g.zeds.len() {
         let z = g.zeds[i]
         if z.hp <= 0.0 { continue }
         z.anim += 1
         if z.hit > 0 { z.hit -= 1 }
-        if z.cool > 0 { z.cool -= 1 }
+        if z.cool > 0 && (g.slow == 0 || g.tick % 3 == 0) { z.cool -= 1 }
+        if z.burn > 0 {
+            z.burn -= 1
+            z.hp -= burn_damage
+        }
+        let speed = zed_speed(z.kind) * pace
+        if z.kind != zombie.Z_SCREAMER {
+            for s in screamers {
+                if std.f32.hypot(s.x - z.x, s.y - z.y) < 95.0 { speed = speed * 1.6; break }
+            }
+        }
+        if z.kind == zombie.Z_COLOSSUS && (z.anim % 170) < 22 && z.y > 40.0 { speed = speed * 6.0 }
+        if z.kind == zombie.Z_BROOD && z.anim % 80 == 0 && z.y > 20.0 && g.zeds.len() < 44 {
+            let off = g.frand(-40.0, 40.0)
+            g.add_zed(zombie.Z_MINI, std.f32.clamp(z.x + off, 60.0, 340.0), z.y + 20.0)
+        }
         let limit = if z.kind == zombie.Z_SPITTER { stop - 250.0 } else { stop - zed_radius(z.kind) * 0.5 }
         if z.y < limit {
             // They hurry until they are on screen.
-            z.y += if z.y < 20.0 { zed_speed(z.kind) * 1.8 } else { zed_speed(z.kind) }
-            z.x = std.f32.clamp(z.x + z.drift, 54.0, 346.0)
+            z.y = std.f32.min(limit, z.y + (if z.y < 20.0 { speed * 1.8 } else { speed }))
+            z.x = std.f32.clamp(z.x + z.drift * pace, 54.0, 346.0)
             if z.x <= 54.0 || z.x >= 346.0 { z.drift = -z.drift }
-        } else if z.kind == zombie.Z_EXPLODER {
-            z.hp = 0.0
-            g.damage_wall(zed_bite(z.kind))
-        } else if z.cool == 0 {
-            if z.kind == zombie.Z_SPITTER {
-                z.cool = 70
-                g.acids.push(zombie.Acid { x: z.x, y: z.y + 14.0, vx: 0.0, vy: 6.0 })
-            } else {
-                z.cool = 24
+        } else {
+            if g.save.perks[zombie.P_WIRE] > 0 {
+                z.hp -= g.save.perks[zombie.P_WIRE].to_f32() * zed_hp(zombie.Z_WALKER, g.save.wave) * 0.008
+            }
+            if z.kind == zombie.Z_EXPLODER {
+                z.hp = 0.0
                 g.damage_wall(zed_bite(z.kind))
-                if z.kind == zombie.Z_BOSS && g.zeds.len() < 40 {
-                    g.add_zed(zombie.Z_RUNNER, std.f32.clamp(z.x - 60.0, 60.0, 340.0), z.y - 80.0)
+            } else if z.cool == 0 {
+                if z.kind == zombie.Z_SPITTER {
+                    z.cool = 70
+                    g.acids.push(zombie.Acid { x: z.x, y: z.y + 14.0, vx: 0.0, vy: 6.0 })
+                } else {
+                    z.cool = 24
+                    g.damage_wall(zed_bite(z.kind))
+                    if z.kind == zombie.Z_BOSS && g.zeds.len() < 40 {
+                        g.add_zed(zombie.Z_RUNNER, std.f32.clamp(z.x - 60.0, 60.0, 340.0), z.y - 80.0)
+                    }
                 }
             }
         }
@@ -648,7 +893,7 @@ priv fn Game.move_zeds(mut g: zombie.Game) {
     let old = std.mem.take(mut g.acids)
     for first in old {
         let a = first
-        a.y += a.vy
+        a.y += if g.slow > 0 { a.vy * 0.35 } else { a.vy }
         if a.y >= g.wall_y() {
             g.damage_wall(6)
             g.burst(a.x, a.y, 10, 3.0, 150, 230, 40, true)
@@ -659,10 +904,11 @@ priv fn Game.move_zeds(mut g: zombie.Game) {
     g.acids = move acids
 }
 
-priv fn Game.bury(mut g: zombie.Game) {
+fn Game.bury(mut g: zombie.Game) {
     let zeds: Vec<zombie.Zed> = []
     let ids: Vec<u64> = []
     let booms: Vec<zombie.Zed> = []
+    let splits: Vec<zombie.Zed> = []
     for i in 0..g.zeds.len() {
         let z = g.zeds[i]
         if z.hp > 0.0 {
@@ -670,24 +916,33 @@ priv fn Game.bury(mut g: zombie.Game) {
             ids.push(g.ids[i])
             continue
         }
-        let reward = zed_reward(z.kind) + g.save.wave.to_u64() / 3
+        let reward = (zed_reward(z.kind) + g.save.wave.to_u64() / 3) * (4 + g.save.perks[zombie.P_GOLD].to_u64()) / 4
+        if g.event == zombie.EVENT_BLOODMOON { reward = reward * 2 }
         g.save.coins += reward
+        let steal = g.save.perks[zombie.P_LIFE].to_i64()
+        if steal > 0 { g.save.wall_hp = std.num.min<i64>(g.max_wall(), g.save.wall_hp + steal) }
         g.earned += reward
         g.save.kills += 1
         g.stamp(zombie.SPR_ZOMBIE + z.kind.to_u64() * 5 + 4, z.x, z.y)
         g.stamp(zombie.SPR_SPLAT + g.random(4), z.x + g.frand(-12.0, 12.0), z.y + g.frand(-12.0, 12.0))
-        g.burst(z.x, z.y, if z.kind == zombie.Z_BOSS { 40 } else { 9 }, 5.0, 130, 8, 12, false)
+        g.burst(z.x, z.y, if is_boss(z.kind) { 40 } else { 9 }, 5.0, 130, 8, 12, false)
         g.sound(zombie.SFX_SPLAT)
-        if z.kind == zombie.Z_EXPLODER || z.kind == zombie.Z_BOSS { booms.push(z) }
+        if z.kind == zombie.Z_EXPLODER || is_boss(z.kind) { booms.push(z) }
+        if z.kind == zombie.Z_SPLITTER { splits.push(z) }
     }
     g.zeds = move zeds
     g.ids = move ids
+    for z in splits {
+        for k in 0..3u64 {
+            g.add_zed(zombie.Z_MINI, std.f32.clamp(z.x + (k.to_f32() - 1.0) * 24.0, 56.0, 344.0), z.y - 6.0)
+        }
+    }
     for z in booms {
-        g.explode(z.x, z.y, if z.kind == zombie.Z_BOSS { 110.0 } else { 62.0 }, 60.0 + 6.0 * g.save.wave.to_f32())
+        g.explode(z.x, z.y, if is_boss(z.kind) { 110.0 } else { 62.0 }, 60.0 + 6.0 * g.save.wave.to_f32())
     }
 }
 
-priv fn Game.fade(mut g: zombie.Game) {
+fn Game.fade(mut g: zombie.Game) {
     let sparks: Vec<zombie.Spark> = []
     let old = std.mem.take(mut g.sparks)
     for first in old {
@@ -720,6 +975,7 @@ pub fn Game.step(mut g: zombie.Game) {
         return
     }
     g.fade()
+    g.extras()
     g.spawn()
     g.move_zeds()
     g.hero_fire()
@@ -740,7 +996,9 @@ pub fn Game.step(mut g: zombie.Game) {
         g.save.wave += 1
         g.save.best = std.num.max<u32>(g.save.best, g.save.wave)
         g.save.wall_hp = std.num.min<i64>(g.max_wall(), g.save.wall_hp + g.max_wall() / 10)
-        g.screen = zombie.S_SHOP
+        g.offer_perks()
+        g.screen = if g.save.offer.len() > 0 { zombie.S_PERK } else { zombie.S_SHOP }
+        g.props = []
         g.aiming = false
         g.dirty = true
         g.sound(zombie.SFX_BUY)

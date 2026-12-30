@@ -1,0 +1,267 @@
+namespace zombie
+
+// Variety on top of the basic rules: events, perks, abilities, things to shoot and lightning.
+
+pub fn event_name(event: u32) -> str {
+    if event == zombie.EVENT_BLOODMOON { "BLUTMOND" } else if event == zombie.EVENT_BLACKOUT { "STROMAUSFALL" } else if event == zombie.EVENT_STORM { "GEWITTER" } else { "" }
+}
+
+pub fn location_name(loc: u64) -> str {
+    if loc == 0 { "Hauptstraße" } else if loc == 1 { "Tankstelle" } else if loc == 2 { "Friedhof" } else { "Brücke" }
+}
+
+pub fn perk_name(p: u64) -> str {
+    if p == 0 { "Brandmunition" } else if p == 1 { "Querschläger" } else if p == 2 { "Lebensraub" } else if p == 3 { "Goldfieber" }
+    else if p == 4 { "Schnelle Hände" } else if p == 5 { "Panzerbrecher" } else if p == 6 { "Volltreffer" } else if p == 7 { "Stacheldraht" } else { "Sprengmeister" }
+}
+
+pub fn perk_text(p: u64) -> str {
+    if p == 0 { "Treffer setzen Zombies in Brand" } else if p == 1 { "Kugeln springen weiter" } else if p == 2 { "Kills reparieren die Barrikade" }
+    else if p == 3 { "+25% Münzen" } else if p == 4 { "20% schneller nachladen" } else if p == 5 { "Kugeln durchschlagen mehr" }
+    else if p == 6 { "12% Chance auf 3x Schaden" } else if p == 7 { "Barrikade verletzt Angreifer" } else { "Fähigkeiten 20% schneller" }
+}
+
+pub fn ability_cooldown(a: u64) -> u32 { if a == 0 { 360 } else if a == 1 { 1200 } else { 900 } }
+
+fn Game.roll_event(mut g: zombie.Game) {
+    let loc = location(g.save.wave)
+    if loc != g.ground_loc { g.clear_ground = true }
+    g.ab_cool = [60u32, 600, 300]
+    g.crate_in = 240 + g.random(240).to_u32()
+    if g.save.wave < 3 || g.save.wave % 5 == 0 || g.random(100) >= 45 { return }
+    g.event = 1 + g.random(3).to_u32()
+    if g.event == zombie.EVENT_BLOODMOON { g.to_spawn = g.to_spawn * 3 / 2 }
+}
+
+fn Game.place_props(mut g: zombie.Game) {
+    for i in 0..2u64 {
+        let x = if i == 0 { g.frand(75.0, 180.0) } else { g.frand(220.0, 325.0) }
+        let y = g.frand(150.0, g.wall_y() - 150.0)
+        g.props.push(zombie.Prop { x, y, kind: 0, z: 0.0, ttl: 100000 })
+    }
+}
+
+/// Whether the path (ax, ay) to (bx, by) hits something shootable; if so it goes off.
+fn Game.hit_prop(mut g: zombie.Game, ax: f32, ay: f32, bx: f32, by: f32) -> bool {
+    for i in 0..g.props.len() {
+        let p = g.props[i]
+        if p.ttl == 0 || p.z > 40.0 || segment_distance(p.x, p.y - p.z, ax, ay, bx, by) > 19.0 { continue }
+        g.props[i].ttl = 0
+        if p.kind == 0 {
+            g.explode(p.x, p.y, 105.0, zed_hp(zombie.Z_WALKER, g.save.wave) * 4.0)
+        } else {
+            g.open_crate(p.x, p.y - p.z)
+        }
+        return true
+    }
+    false
+}
+
+fn Game.open_crate(mut g: zombie.Game, x: f32, y: f32) {
+    let what = g.random(3).to_u32()
+    let amount: u64 = 0
+    if what == 1 && g.save.wall_hp < g.max_wall() {
+        amount = std.num.min<i64>(g.max_wall() - g.save.wall_hp, g.max_wall() / 3).to_u64()
+        g.save.wall_hp += amount.to_i64()
+    } else if what == 2 {
+        g.ab_cool = [0u32, 0, 0]
+    } else {
+        what = 0
+        amount = 80 + 12 * g.save.wave.to_u64()
+        g.save.coins += amount
+        g.earned += amount
+    }
+    g.notes.push(zombie.Note { x, y, what, amount, age: 0 })
+    g.burst(x, y, 18, 5.0, 255, 220, 90, true)
+    g.sound(zombie.SFX_BUY)
+}
+
+/// The living zombie closest to (x, y) within `range`, other than the one with id `skip`.
+fn Game.nearest(g: zombie.Game, x: f32, y: f32, range: f32, skip: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_d = range
+    for i in 0..g.zeds.len() {
+        let z = g.zeds[i]
+        if z.hp <= 0.0 || z.y < 0.0 || g.ids[i] == skip { continue }
+        let d = std.f32.hypot(z.x - x, z.y - y)
+        if d < best_d {
+            best_d = d
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// Lightning: hits the closest zombie near the aim line, then jumps on.
+fn Game.zap(mut g: zombie.Game, mx: f32, my: f32, dmg: f32, jumps: u32) {
+    let first: Option<u64> = .None
+    let best: f32 = 100000.0
+    for i in 0..g.zeds.len() {
+        let z = g.zeds[i]
+        if z.hp <= 0.0 || z.y < 0.0 { continue }
+        if std.f32.abs(angle_to(200.0, g.hero_y(), z.x, z.y) - g.angle) > 0.2 { continue }
+        let d = std.f32.hypot(z.x - mx, z.y - my)
+        if d < best {
+            best = d
+            first = .Some(i)
+        }
+    }
+    let ex = mx + std.f32.sin(g.angle) * 190.0
+    let ey = my - std.f32.cos(g.angle) * 190.0
+    if g.hit_prop(mx, my, ex, ey) {
+        g.arcs.push(zombie.Arc { x0: mx, y0: my, x1: ex, y1: ey, age: 0 })
+    }
+    let .Some(start) = first else {
+        g.arcs.push(zombie.Arc { x0: mx, y0: my, x1: ex, y1: ey, age: 0 })
+        return
+    }
+    let target = start
+    let fx = mx
+    let fy = my
+    let power = dmg
+    let used: Vec<u64> = []
+    for _jump in 0..jumps.to_u64() {
+        let z = g.zeds[target]
+        used.push(g.ids[target])
+        g.arcs.push(zombie.Arc { x0: fx, y0: fy, x1: z.x, y1: z.y, age: 0 })
+        g.hurt_zed(target, power, true)
+        g.burst(z.x, z.y, 4, 4.0, 150, 220, 255, true)
+        fx = z.x
+        fy = z.y
+        power = power * 0.8
+        let next: Option<u64> = .None
+        let range: f32 = 120.0
+        for i in 0..g.zeds.len() {
+            let other = g.zeds[i]
+            if other.hp <= 0.0 || other.y < 0.0 { continue }
+            let id = g.ids[i]
+            let seen = false
+            for u in used { if u == id { seen = true } }
+            let d = std.f32.hypot(other.x - fx, other.y - fy)
+            if !seen && d < range {
+                range = d
+                next = .Some(i)
+            }
+        }
+        let .Some(n) = next else { break }
+        target = n
+    }
+}
+
+fn Game.use_ability(mut g: zombie.Game, a: u64) {
+    if g.screen != zombie.S_PLAY || g.ab_cool[a] > 0 { return }
+    let power = zed_hp(zombie.Z_WALKER, g.save.wave)
+    if a == 0 {
+        // Lob a grenade into the thickest crowd.
+        let tx: f32 = 200.0
+        let ty = g.wall_y() - 200.0
+        let best: u32 = 0
+        for z in g.zeds {
+            if z.y < 20.0 { continue }
+            let near: u32 = 0
+            for o in g.zeds { if std.f32.hypot(o.x - z.x, o.y - z.y) < 90.0 { near += if is_boss(o.kind) { 6 } else { 1 } } }
+            if near > best {
+                best = near
+                tx = z.x
+                ty = z.y
+            }
+        }
+        let flight: u32 = 16
+        let vx = (tx - 200.0) / flight.to_f32()
+        let vy = (ty - g.hero_y()) / flight.to_f32()
+        g.bullets.push(zombie.Bullet { x: 200.0, y: g.hero_y(), vx, vy, dmg: power * 5.0, pierce: 0, kind: zombie.B_GRENADE, bounce: 0, last: 0, ttl: flight })
+    } else if a == 1 {
+        for i in 0..10u64 {
+            let x = (if i % 2 == 0 { 120.0f32 } else { 280.0 }) + g.frand(-50.0, 50.0)
+            let y = g.wall_y() - 60.0 - (i / 2).to_f32() * (g.wall_y() - 110.0) / 5.0
+            g.fuses.push(zombie.Fuse { x, y, delay: 8 + 4 * i.to_u32() })
+        }
+        g.sound(zombie.SFX_ROCKET)
+    } else {
+        g.slow = 160
+        g.sound(zombie.SFX_RELOAD)
+    }
+    g.ab_cool[a] = ability_cooldown(a) * (10 - 2 * g.save.perks[zombie.P_DEMO]) / 10
+}
+
+/// One tick of everything timed: cooldowns, crates, air strikes, lightning.
+fn Game.extras(mut g: zombie.Game) {
+    for a in 0..3u64 { if g.ab_cool[a] > 0 { g.ab_cool[a] -= 1 } }
+    if g.slow > 0 { g.slow -= 1 }
+
+    if g.event == zombie.EVENT_STORM {
+        if g.lightning > 0 { g.lightning -= 1 }
+        if g.tick % 90 == 0 && g.random(100) < 55 {
+            g.lightning = 9
+            g.sound(zombie.SFX_THUNDER)
+        }
+    }
+
+    if g.crate_in > 0 {
+        g.crate_in -= 1
+    } else {
+        g.crate_in = 450 + g.random(300).to_u32()
+        let x = g.frand(80.0, 320.0)
+        let y = g.frand(180.0, g.wall_y() - 160.0)
+        g.props.push(zombie.Prop { x, y, kind: 1, z: 220.0, ttl: 420 })
+    }
+    let props: Vec<zombie.Prop> = []
+    for first in g.props {
+        let p = first
+        if p.ttl == 0 { continue }
+        p.ttl -= 1
+        if p.z > 0.0 { p.z = std.f32.max(0.0, p.z - 2.4) }
+        props.push(p)
+    }
+    g.props = move props
+
+    let fuses: Vec<zombie.Fuse> = []
+    let due: Vec<zombie.Fuse> = []
+    for first in g.fuses {
+        let f = first
+        if f.delay == 0 { due.push(f) } else { f.delay -= 1; fuses.push(f) }
+    }
+    g.fuses = move fuses
+    for f in due { g.explode(f.x, f.y, 95.0, zed_hp(zombie.Z_WALKER, g.save.wave) * 4.0) }
+
+    let arcs: Vec<zombie.Arc> = []
+    for first in g.arcs {
+        let a = first
+        a.age += 1
+        if a.age < 5 { arcs.push(a) }
+    }
+    g.arcs = move arcs
+    let notes: Vec<zombie.Note> = []
+    for first in g.notes {
+        let n = first
+        n.age += 1
+        n.y -= 0.8
+        if n.age < 45 { notes.push(n) }
+    }
+    g.notes = move notes
+}
+
+fn Game.offer_perks(mut g: zombie.Game) {
+    let pool: Vec<u64> = []
+    for p in 0..zombie.PERKS { if g.save.perks[p] < 3 { pool.push(p) } }
+    let offer: Vec<u64> = []
+    while offer.len() < 3 && pool.len() > 0 {
+        let at = g.random(pool.len())
+        offer.push(pool[at])
+        let rest: Vec<u64> = []
+        for i in 0..pool.len() { if i != at { rest.push(pool[i]) } }
+        pool = move rest
+    }
+    g.save.offer = move offer
+}
+
+fn Game.take_perk(mut g: zombie.Game, p: u64) {
+    let offered = false
+    for o in g.save.offer { if o == p { offered = true } }
+    if !offered { return }
+    g.save.perks[p] += 1
+    g.save.offer = []
+    g.screen = zombie.S_SHOP
+    g.dirty = true
+    g.sound(zombie.SFX_BUY)
+}

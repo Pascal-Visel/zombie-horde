@@ -76,7 +76,7 @@ static AAudioStream *g_stream;           // game thread only
 static atomic_bool g_broken;
 
 // seconds, noise amount, tone start Hz, tone end Hz, tone amount, low-pass, volume
-static const float SOUNDS[10][7] = {
+static const float SOUNDS[14][7] = {
     {0.10f, 0.8f, 320, 90, 0.5f, 0.55f, 0.35f},  // pistol
     {0.28f, 1.0f, 140, 50, 0.6f, 0.30f, 0.55f},  // shotgun
     {0.07f, 0.9f, 260, 100, 0.4f, 0.65f, 0.25f}, // rifle
@@ -87,6 +87,10 @@ static const float SOUNDS[10][7] = {
     {0.18f, 0.0f, 660, 1320, 0.7f, 1.0f, 0.25f}, // purchase
     {0.12f, 0.3f, 900, 500, 0.4f, 0.90f, 0.15f}, // reload
     {0.90f, 0.5f, 110, 55, 0.9f, 0.08f, 0.60f},  // boss roar
+    {1.40f, 1.0f, 60, 28, 0.5f, 0.05f, 0.85f},   // thunder
+    {0.14f, 0.7f, 1500, 200, 0.6f, 0.85f, 0.28f},// lightning gun
+    {0.22f, 1.0f, 90, 80, 0.1f, 0.14f, 0.35f},   // flame
+    {0.12f, 0.3f, 520, 140, 0.8f, 0.50f, 0.35f}, // crossbow
 };
 
 static float voice_sample(Voice *v) {
@@ -154,7 +158,7 @@ static void audio_open(void) {
 }
 
 EXPORT void zombie_sfx(uint64_t id) {
-    if (id >= 10) return;
+    if (id >= 14) return;
     if (g_stream && atomic_exchange(&g_broken, 0)) {
         AAudioStream_close(g_stream);
         g_stream = NULL;

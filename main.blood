@@ -46,15 +46,22 @@ pub fn on_create(activity: u64, saved_state: u64, size: u64) needs { Activity, N
 /// The saved progress, or a fresh one when there is none or it is unreadable.
 priv fn load_save() -> zombie.Save needs { Native } {
     let buffer: Vec<u8> = []
-    std.Vec.resize_u8(mut buffer, 4096, 0u8)
-    let n = Native.save_read(mut buffer.slice_mut(0, 4096))
-    if n == 0 || n >= 4096 { return zombie.Save.new() }
+    std.Vec.resize_u8(mut buffer, 8192, 0u8)
+    let n = Native.save_read(mut buffer.slice_mut(0, 8192))
+    if n == 0 || n >= 8192 { return zombie.Save.new() }
     let .Ok(text) = try std.text.from_utf8_slice(buffer.view_of()[0..n]) else { return zombie.Save.new() }
-    let .Ok(save) = try std.json.decode<zombie.Save>(text) else { return zombie.Save.new() }
-    if save.weapon_lv.len() != zombie.WEAPONS || save.merc.len() != 2 || save.turret.len() != 2 || save.weapon >= zombie.WEAPONS {
-        return zombie.Save.new()
+    let .Ok(save) = try std.json.decode<zombie.Save>(text) else { return old_save(text) }
+    if save.weapon_lv.len() == zombie.WEAPONS && save.merc.len() == 2 && save.turret.len() == 2 && save.weapon < zombie.WEAPONS && save.perks.len() == zombie.PERKS {
+        return save
     }
-    save
+    zombie.Save.new()
+}
+
+/// Progress written by version 1.0, which had fewer fields.
+priv fn old_save(text: str) -> zombie.Save {
+    let .Ok(old) = try std.json.decode<zombie.SaveV1>(text) else { return zombie.Save.new() }
+    if old.weapon >= 5 { return zombie.Save.new() }
+    zombie.Save.from_v1(old)
 }
 
 priv fn store(save: zombie.Save) needs { Native } {

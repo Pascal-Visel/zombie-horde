@@ -16,7 +16,8 @@ test "the first wave can be won and pays out" {
     let g = zombie.Game.new(zombie.Save.new())
     g.action(zombie.A_NEW, 0)
     bot(mut g, 3600)
-    assert g.screen == zombie.S_SHOP
+    assert g.screen == zombie.S_PERK
+    assert g.save.offer.len() == 3
     assert g.save.wave == 2
     assert g.save.coins > 0
 }
@@ -50,4 +51,70 @@ test "progress survives a round trip through the save file" {
     let .Ok(back) = try std.json.decode<zombie.Save>(text) else { assert false; return }
     assert back.coins == 4321
     assert back.turret[1] == 3
+}
+
+test "a perk is picked once and then the shop opens" {
+    let g = zombie.Game.new(zombie.Save.new())
+    g.action(zombie.A_NEW, 0)
+    bot(mut g, 3600)
+    let pick = g.save.offer[0]
+    g.action(zombie.A_PERK, pick)
+    assert g.screen == zombie.S_SHOP
+    assert g.save.perks[pick] == 1
+    assert g.save.offer.len() == 0
+}
+
+test "a save from the first version keeps its progress" {
+    let text = "{\"wave\":9,\"best\":9,\"coins\":1234,\"kills\":300,\"weapon_lv\":[2,1,3,0,0],\"weapon\":2,\"merc\":[1,0],\"turret\":[0,2],\"wall_lv\":3,\"wall_hp\":200,\"started\":true,\"muted\":true}"
+    let .Ok(old) = try std.json.decode<zombie.SaveV1>(text) else { assert false; return }
+    let save = zombie.Save.from_v1(old)
+    assert save.wave == 9
+    assert save.coins == 1234
+    assert save.weapon_lv.len() == zombie.WEAPONS
+    assert save.weapon_lv[2] == 3
+    assert save.turret[1] == 2
+    assert save.perks.len() == zombie.PERKS
+}
+
+test "old save text is not mistaken for a new one" {
+    let text = "{\"wave\":2,\"best\":2,\"coins\":1,\"kills\":1,\"weapon_lv\":[1,0,0,0,0],\"weapon\":0,\"merc\":[0,0],\"turret\":[0,0],\"wall_lv\":0,\"wall_hp\":100,\"started\":true,\"muted\":false}"
+    let .Err(_) = try std.json.decode<zombie.Save>(text) else { assert false; return }
+}
+
+test "every weapon can clear some zombies" {
+    for w in 0..zombie.WEAPONS {
+        let g = zombie.Game.new(zombie.Save.new())
+        g.action(zombie.A_NEW, 0)
+        g.save.weapon_lv[w] = 1
+        g.save.weapon = w
+        g.ammo = zombie.weapon_mag(w)
+        bot(mut g, 3600)
+        assert g.save.kills > 3
+    }
+}
+
+test "shields soak bullets and splitters leave small ones" {
+    let g = zombie.Game.new(zombie.Save.new())
+    g.action(zombie.A_NEW, 0)
+    g.add_zed(zombie.Z_SHIELD, 200.0, 100.0)
+    let hp = g.zeds[0].hp
+    g.hurt_zed(0, 10.0, false)
+    assert g.zeds[0].hp == hp
+    g.hurt_zed(0, 1000.0, false)
+    assert g.zeds[0].kind == zombie.Z_WALKER
+    g.add_zed(zombie.Z_SPLITTER, 200.0, 100.0)
+    g.zeds[1].hp = 0.0
+    g.bury()
+    let minis: u64 = 0
+    for z in g.zeds { if z.kind == zombie.Z_MINI { minis += 1 } }
+    assert minis == 3
+}
+
+test "abilities cool down after use" {
+    let g = zombie.Game.new(zombie.Save.new())
+    g.action(zombie.A_NEW, 0)
+    g.ab_cool = [0u32, 0, 0]
+    g.action(zombie.A_ABILITY, 2)
+    assert g.slow > 0
+    assert g.ab_cool[2] > 0
 }
