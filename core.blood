@@ -1,0 +1,187 @@
+namespace zombie
+
+/// The field is 1000 x 1000 units; the view scales it to the screen.
+const BASE_Y: f32 = 900.0
+const MAX_ALIVE: u64 = 20
+const KILLS_PER_WAVE: u64 = 12
+const MAX_FIRE: u64 = 15
+const MAX_MULTI: u64 = 4
+
+@derive(Copy, Eq) pub enum Msg { BuyDamage, BuyFire, BuyMulti, BuyBase }
+
+@derive(Copy, std.Json)
+pub struct Zombie {
+    pub x: f32
+    pub y: f32
+    pub hp: u64
+    pub max_hp: u64
+    pub boss: bool
+    pub hit: u64
+    pub phase: u64
+}
+
+/// A tracer from the soldier to where a zombie was hit.
+@derive(Copy, std.Json)
+pub struct Shot { pub x: f32, pub y: f32, pub ttl: u64 }
+
+@derive(std.Json)
+pub struct Game {
+    pub coins: u64
+    pub wave: u64
+    pub kills: u64
+    pub total_kills: u64
+    pub damage_lv: u64
+    pub fire_lv: u64
+    pub multi_lv: u64
+    pub base_lv: u64
+    pub hp: u64
+    pub cooldown: u64
+    pub spawn_in: u64
+    pub tick: u64
+    pub seed: u64
+    pub boss_due: bool
+    pub zombies: Vec<zombie.Zombie>
+    pub shots: Vec<zombie.Shot>
+    pub view_w: f32
+    pub view_h: f32
+}
+
+pub fn Game.new() -> zombie.Game {
+    zombie.Game {
+        coins: 0, wave: 1, kills: 0, total_kills: 0,
+        damage_lv: 0, fire_lv: 0, multi_lv: 0, base_lv: 0,
+        hp: 10, cooldown: 0, spawn_in: 10, tick: 0, seed: 12345, boss_due: false,
+        zombies: [], shots: [], view_w: 360.0, view_h: 760.0,
+    }
+}
+
+pub fn Game.damage(g: zombie.Game) -> u64 { 1 + g.damage_lv }
+pub fn Game.max_hp(g: zombie.Game) -> u64 { 10 + 5 * g.base_lv }
+pub fn Game.fire_delay(g: zombie.Game) -> u64 { 18 - g.fire_lv }
+pub fn Game.targets(g: zombie.Game) -> u64 { 1 + g.multi_lv }
+
+/// Price of the next level, or `.None` when the upgrade is maxed.
+pub fn Game.cost(g: zombie.Game, msg: zombie.Msg) -> Option<u64> {
+    match msg {
+        .BuyDamage => .Some(8 + 6 * g.damage_lv + 3 * g.damage_lv * g.damage_lv)
+        .BuyFire => if g.fire_lv >= MAX_FIRE { .None } else { .Some(12 + 10 * g.fire_lv + 4 * g.fire_lv * g.fire_lv) }
+        .BuyMulti => if g.multi_lv >= MAX_MULTI { .None } else { .Some(80 * (g.multi_lv + 1) * (g.multi_lv + 1) * (g.multi_lv + 1)) }
+        .BuyBase => .Some(15 + 15 * g.base_lv + 5 * g.base_lv * g.base_lv)
+    }
+}
+
+pub fn Game.buy(mut g: zombie.Game, msg: zombie.Msg) {
+    let .Some(price) = g.cost(msg) else { return }
+    if g.coins < price { return }
+    g.coins -= price
+    match msg {
+        .BuyDamage => g.damage_lv += 1
+        .BuyFire => g.fire_lv += 1
+        .BuyMulti => g.multi_lv += 1
+        .BuyBase => { g.base_lv += 1; g.hp = g.max_hp() }
+    }
+}
+
+priv fn Game.random(mut g: zombie.Game, n: u64) -> u64 {
+    g.seed = (g.seed * 1103515245 + 12345) % 2147483648
+    (g.seed / 65536) % n
+}
+
+priv fn Game.spawn(mut g: zombie.Game) {
+    if g.zombies.len() >= MAX_ALIVE { return }
+    let boss = g.boss_due
+    g.boss_due = false
+    let base = 2 + g.wave + g.wave * g.wave / 5
+    let hp = if boss { base * 10 } else { base }
+    let x = 80.0 + g.random(840).to_f32()
+    let phase = g.random(30)
+    g.zombies.push(zombie.Zombie { x, y: 0.0, hp, max_hp: hp, boss, hit: 0, phase })
+}
+
+/// Index of the living zombie closest to the base that is not already picked.
+priv fn Game.nearest(g: zombie.Game, picked: Vec<u64>) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_y: f32 = -1.0
+    for i in 0..g.zombies.len() {
+        let z = g.zombies[i]
+        if z.hp > 0 && z.y > best_y && !picked.contains(i) {
+            best = .Some(i)
+            best_y = z.y
+        }
+    }
+    best
+}
+
+priv fn Game.fire(mut g: zombie.Game) {
+    if g.cooldown > 0 { g.cooldown -= 1; return }
+    let picked: Vec<u64> = []
+    for _n in 0..g.targets() {
+        let .Some(i) = g.nearest(picked) else { break }
+        picked.push(i)
+        let dmg = g.damage()
+        let z = g.zombies[i]
+        g.zombies[i].hp = if z.hp > dmg { z.hp - dmg } else { 0 }
+        g.zombies[i].hit = 3
+        g.shots.push(zombie.Shot { x: z.x, y: z.y, ttl: 3 })
+    }
+    if picked.len() > 0 { g.cooldown = g.fire_delay() }
+}
+
+priv fn Game.reward_dead(mut g: zombie.Game) {
+    let alive: Vec<zombie.Zombie> = []
+    for z in g.zombies {
+        if z.hp > 0 { alive.push(z); continue }
+        g.coins += (2 + g.wave / 2) * (if z.boss { 12 } else { 1 })
+        g.total_kills += 1
+        g.kills += 1
+        if g.kills >= KILLS_PER_WAVE {
+            g.kills = 0
+            g.wave += 1
+            if g.wave % 5 == 0 { g.boss_due = true }
+        }
+    }
+    g.zombies = move alive
+}
+
+/// Zombies that reach the base hurt it. A fallen base drops five waves and keeps upgrades.
+priv fn Game.advance(mut g: zombie.Game) {
+    let speed = 2.0 + std.num.min<u64>(g.wave, 40).to_f32() * 0.04
+    let alive: Vec<zombie.Zombie> = []
+    let lost: u64 = 0
+    for old in g.zombies {
+        let z = old
+        z.y += if z.boss { speed * 0.55 } else { speed }
+        if z.hit > 0 { z.hit -= 1 }
+        if z.y >= BASE_Y { lost += if z.boss { 6 } else { 1 } } else { alive.push(z) }
+    }
+    g.zombies = move alive
+    if lost >= g.hp {
+        g.wave = if g.wave > 5 { g.wave - 5 } else { 1 }
+        g.kills = 0
+        g.boss_due = false
+        g.hp = g.max_hp()
+        g.zombies = []
+        g.shots = []
+    } else {
+        g.hp -= lost
+    }
+}
+
+/// One step of 1/30 second.
+pub fn Game.step(mut g: zombie.Game) {
+    g.tick += 1
+    let shots: Vec<zombie.Shot> = []
+    for s in g.shots {
+        if s.ttl > 1 { shots.push(zombie.Shot { x: s.x, y: s.y, ttl: s.ttl - 1 }) }
+    }
+    g.shots = move shots
+    if g.spawn_in > 0 {
+        g.spawn_in -= 1
+    } else {
+        g.spawn()
+        g.spawn_in = if g.wave < 30 { 40 - g.wave } else { 10 }
+    }
+    g.advance()
+    g.fire()
+    g.reward_dead()
+}

@@ -1,0 +1,123 @@
+namespace zombie
+
+const TOP_PAD: f32 = 36.0
+const HUD_H: f32 = 56.0
+const SHOP_H: f32 = 168.0
+
+fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+
+fn line(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
+    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND })
+}
+
+/// A filled circle: a very short round-capped stroke.
+fn dot(mut c: ui.canvas.Ctx, x: f32, y: f32, d: f32, ink: ui.Color) { line(mut c, x, y, x + 0.01, y, d, ink) }
+
+fn draw_zombie(mut c: ui.canvas.Ctx, z: zombie.Zombie, x: f32, y: f32, tick: u64) {
+    let s: f32 = if z.boss { 2.0 } else { 1.0 }
+    let sway: f32 = if (tick + z.phase) % 16 < 8 { -2.0 } else { 2.0 }
+    let ink = rgb(30, 36, 28)
+    let skin = if z.hit > 0 { rgb(255, 255, 255) } else if z.boss { rgb(170, 110, 190) } else { rgb(132, 196, 92) }
+    line(mut c, x, y + 2.0 * s, x, y + 14.0 * s, 17.0 * s, ink)
+    line(mut c, x, y + 2.0 * s, x, y + 14.0 * s, 12.0 * s, rgb(92, 112, 150))
+    line(mut c, x - 9.0 * s, y + 4.0 * s, x - 11.0 * s + sway, y + 17.0 * s, 5.0 * s, skin)
+    line(mut c, x + 9.0 * s, y + 4.0 * s, x + 11.0 * s + sway, y + 17.0 * s, 5.0 * s, skin)
+    dot(mut c, x + sway, y - 8.0 * s, 23.0 * s, ink)
+    dot(mut c, x + sway, y - 8.0 * s, 18.0 * s, skin)
+    dot(mut c, x + sway - 4.0 * s, y - 10.0 * s, 6.0 * s, rgb(255, 240, 120))
+    dot(mut c, x + sway + 4.0 * s, y - 9.0 * s, 4.0 * s, rgb(255, 240, 120))
+    line(mut c, x + sway - 4.0 * s, y - 2.0 * s, x + sway + 4.0 * s, y - 3.0 * s, 2.0 * s, ink)
+    if z.hp < z.max_hp {
+        let w = 22.0 * s
+        let left = x - w / 2.0
+        line(mut c, left, y - 23.0 * s, left + w, y - 23.0 * s, 4.0, ink)
+        line(mut c, left, y - 23.0 * s, left + w * (z.hp.to_f32() / z.max_hp.to_f32()), y - 23.0 * s, 3.0, rgb(230, 70, 70))
+    }
+}
+
+fn draw_soldier(mut c: ui.canvas.Ctx, x: f32, y: f32, firing: bool) {
+    let ink = rgb(30, 30, 40)
+    line(mut c, x, y, x, y + 14.0, 26.0, ink)
+    line(mut c, x, y, x, y + 14.0, 20.0, rgb(70, 130, 220))
+    dot(mut c, x, y - 14.0, 27.0, ink)
+    dot(mut c, x, y - 14.0, 22.0, rgb(245, 200, 160))
+    line(mut c, x - 9.0, y - 22.0, x + 9.0, y - 22.0, 11.0, rgb(90, 120, 60))
+    dot(mut c, x - 4.0, y - 14.0, 4.0, ink)
+    dot(mut c, x + 4.0, y - 14.0, 4.0, ink)
+    line(mut c, x + 11.0, y + 8.0, x + 11.0, y - 20.0, 7.0, ink)
+    if firing { dot(mut c, x + 11.0, y - 27.0, 14.0, rgb(255, 210, 60)) }
+}
+
+fn draw_field(g: zombie.Game, mut v: ui.View<zombie.Msg>) {
+    let w = g.view_w
+    let h = std.num.max<f32>(g.view_h - TOP_PAD - HUD_H - SHOP_H, 200.0)
+    let size = ui.Size { w, h }
+    let sx = w / 1000.0
+    let sy = h / 1000.0
+    v.stack("field", ui.Box { h: .Fixed { pt: h } }) { mut v =>
+        v.canvas("ground", size) { mut c, _ =>
+            line(mut c, 0.0, h / 2.0, w, h / 2.0, h + 4.0, rgb(58, 66, 58))
+            line(mut c, w / 2.0, 0.0, w / 2.0, h, w * 0.55, rgb(72, 74, 78))
+            for i in 0..8u64 {
+                let y = h * i.to_f32() / 8.0
+                line(mut c, w / 2.0, y + 10.0, w / 2.0, y + 30.0, 5.0, rgb(200, 190, 130))
+            }
+            line(mut c, 0.0, h * 0.9, w, h * 0.9, 10.0, rgb(150, 100, 60))
+        }
+        v.canvas("horde", size) { mut c, _ =>
+            for z in g.zombies { draw_zombie(mut c, z, z.x * sx, z.y * sy, g.tick) }
+        }
+        v.canvas("fx", size) { mut c, _ =>
+            let gx = w / 2.0
+            let gy = h * 0.945
+            for s in g.shots { line(mut c, gx + 11.0, gy - 24.0, s.x * sx, s.y * sy, 3.0, rgb(255, 225, 90)) }
+            draw_soldier(mut c, gx, gy, g.shots.len() > 0)
+        }
+    }
+}
+
+fn shop_button(g: zombie.Game, mut v: ui.View<zombie.Msg>, key: str, name: str, lv: u64, msg: zombie.Msg) {
+    let price = g.cost(msg)
+    let can = if price is .Some(p) { g.coins >= p } else { false }
+    let label = if price is .Some(p) { "$name Lv${lv} - $p" } else { "$name MAX" }
+    let style = v.style(ui.Style {
+        radius: 14.0, pad: ui.Insets.all(12.0)
+        bg: .Some(if can { rgb(240, 170, 50) } else { rgb(70, 72, 84) })
+        color: .Some(if can { rgb(30, 25, 10) } else { rgb(170, 170, 180) })
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+    })
+    v.button_box(key, label, .Fill, .Fixed { pt: 52.0 }, style, msg)
+}
+
+pub fn draw(g: zombie.Game, mut v: ui.View<zombie.Msg>) {
+    let root = v.style(ui.Style { bg: .Some(rgb(28, 30, 38)) })
+    let big = v.style(ui.Style { color: .Some(rgb(255, 255, 255)), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
+    let gold = v.style(ui.Style { color: .Some(rgb(255, 205, 80)), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.col("pad", ui.Box { h: .Fixed { pt: TOP_PAD } }) { mut _v => }
+        v.col("hud", ui.Box { h: .Fixed { pt: HUD_H }, pad: ui.Insets.all(8.0), gap: 4.0 }) { mut v =>
+            v.row("top", ui.Box {}) { mut v =>
+                v.text("wave", "Wave ${g.wave}", big)
+                v.space()
+                v.text("coins", "${g.coins} coins", gold)
+            }
+            v.text("hp", "Base ${g.hp}/${g.max_hp()}   Kills ${g.total_kills}", big)
+        }
+        draw_field(g, mut v)
+        v.col("shop", ui.Box { h: .Fixed { pt: SHOP_H }, pad: ui.Insets.all(10.0), gap: 8.0 }) { mut v =>
+            v.row("r1", ui.Box { gap: 8.0 }) { mut v =>
+                shop_button(g, mut v, "dmg", "Damage", g.damage_lv, .BuyDamage)
+                shop_button(g, mut v, "rate", "Fire rate", g.fire_lv, .BuyFire)
+            }
+            v.row("r2", ui.Box { gap: 8.0 }) { mut v =>
+                shop_button(g, mut v, "multi", "Multishot", g.multi_lv, .BuyMulti)
+                shop_button(g, mut v, "base", "Base", g.base_lv, .BuyBase)
+            }
+        }
+    }
+}
+
+impl ui.App<zombie.Msg> for zombie.Game {
+    fn draw(g: zombie.Game, mut v: ui.View<zombie.Msg>) { zombie.draw(g, mut v) }
+    fn on(mut g: zombie.Game, msg: zombie.Msg, mut _cmds: ui.Cmds<zombie.Msg>) { g.buy(msg) }
+}

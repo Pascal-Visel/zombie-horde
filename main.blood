@@ -1,0 +1,86 @@
+namespace zombie
+
+/// 30 game steps per second, whatever the display refresh rate is.
+const STEP_NS: u64 = 33_333_333
+
+pub struct Host {
+    pub surface: ui.android.Surface<zombie.Msg>
+    pub game: zombie.Game
+    pub last_ns: u64
+    pub acc_ns: u64
+}
+
+fn Host.tick(mut h: zombie.Host, now_ns: u64) {
+    if h.last_ns > 0 && now_ns > h.last_ns {
+        // Cap the catch-up so a paused app doesn't replay minutes of game.
+        h.acc_ns += std.num.min<u64>(now_ns - h.last_ns, 5 * STEP_NS)
+    }
+    h.last_ns = now_ns
+    while h.acc_ns >= STEP_NS {
+        h.acc_ns -= STEP_NS
+        h.game.step()
+    }
+}
+
+/// The C host's entry point. Blood libraries hide C symbols, so the manifest starts this export instead.
+extern service Activity { fn create(activity: u64, saved_state: u64, size: u64) = "ANativeActivity_onCreate"; }
+
+@export("zombie_on_create")
+pub fn on_create(activity: u64, saved_state: u64, size: u64) needs { Activity } {
+    Activity.create(activity, saved_state, size)
+}
+
+@export("blood_android_open")
+pub fn open(snapshot: [u8]) -> u64 {
+    let game = zombie.restore(snapshot)
+    let surface = ui.android.Surface.new<zombie.Msg>(256, ui.tokens.Theme.Dark)
+    match move std.hot.try_box_new(zombie.Host { surface: move surface, game: move game, last_ns: 0, acc_ns: 0 }) {
+        .Ok(handle) => handle
+        .Err(_) => 0
+    }
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<zombie.Host>(handle) }
+
+@export("blood_android_event")
+pub fn event(
+    handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8],
+) -> u32 needs { ui.WindowHost } {
+    let _ = reduce_motion
+    let _ = text
+    let .Some(h) = std.hot.try_box_take<zombie.Host>(handle) else { return 0 }
+    if kind == ui.engine.EV_RESIZE && a > 0 && b > 0 {
+        h.game.view_w = a.to_f32() / 16.0
+        h.game.view_h = b.to_f32() / 16.0
+    }
+    if kind == ui.engine.EV_TICK { h.tick(now_ns) }
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    ui.android.route(mut h.surface.inner.window, mut h.game, ev)
+    if kind == ui.engine.EV_TICK {
+        h.surface.inner.window.invalidate()
+        h.surface.frame(h.game, handle)
+    }
+    // Always ask for the next frame: the horde never stands still.
+    let flags = h.surface.requests(0, true) | ui.android.REQ_WANTS_FRAME
+    let _ = std.hot.try_box_put(handle, move h)
+    flags
+}
+
+/// A missing or unreadable snapshot starts a new game.
+fn restore(snapshot: [u8]) -> zombie.Game {
+    let .Ok(text) = try std.text.from_utf8_slice(snapshot) else { return zombie.Game.new() }
+    let .Ok(game) = try std.json.decode<zombie.Game>(text) else { return zombie.Game.new() }
+    game
+}
+
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(h) = std.hot.try_box_take<zombie.Host>(handle) else { return 0 }
+    let bytes = std.bytes.of_str(std.json.encode(h.game))
+    let _ = std.hot.try_box_put(handle, move h)
+    if bytes.len() <= out.len() {
+        for i in 0..bytes.len() { out[i] = bytes[i] }
+    }
+    bytes.len()
+}

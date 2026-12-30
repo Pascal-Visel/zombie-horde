@@ -1,0 +1,50 @@
+namespace zombie
+
+test "buying needs enough coins" {
+    let g = zombie.Game.new()
+    g.buy(.BuyDamage)
+    assert g.damage_lv == 0
+    g.coins = 8
+    g.buy(.BuyDamage)
+    assert g.damage_lv == 1 && g.coins == 0 && g.damage() == 2
+}
+
+test "multishot stops at its maximum" {
+    let g = zombie.Game.new()
+    g.coins = 1_000_000
+    for _i in 0..10u64 { g.buy(.BuyMulti) }
+    assert g.multi_lv == 4 && g.cost(.BuyMulti) is .None
+}
+
+test "the soldier kills zombies and earns coins" {
+    let g = zombie.Game.new()
+    for _i in 0..900u64 { g.step() }
+    assert g.total_kills > 0 && g.coins > 0
+}
+
+test "a fallen base drops waves and keeps upgrades" {
+    let g = zombie.Game.new()
+    g.wave = 30
+    g.damage_lv = 2
+    for _i in 0..900u64 { g.step() }
+    assert g.wave < 30 && g.damage_lv == 2 && g.hp > 0
+}
+
+fn play(mut g: zombie.Game, seconds: u64) {
+    for i in 0..seconds * 30 {
+        g.step()
+        if i % 30 == 0 {
+            g.buy(.BuyMulti)
+            g.buy(.BuyFire)
+            g.buy(.BuyDamage)
+            g.buy(.BuyBase)
+        }
+    }
+}
+
+test "ten minutes of play makes progress" {
+    let g = zombie.Game.new()
+    play(mut g, 600)
+    assert g.wave > 8
+    assert g.zombies.len() <= 20
+}
