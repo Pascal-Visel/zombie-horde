@@ -1,0 +1,388 @@
+namespace zombie
+
+// The cinematic layer: mirroring puddles, bloom, fog, light shafts, weather and colour grading.
+// Glow, fog and shafts are collected on a grid of 4x4 pixel cells and applied in one final pass.
+
+const WET_W: i64 = 200
+
+fn tone(v: f32, shadow: f32, high: f32) -> u8 {
+    // ACES filmic curve, then a little contrast and split toning.
+    let x = v * 0.76
+    let t = x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)
+    let c = 0.4 + (t - 0.4) * 1.17
+    let low = 1.0 - std.f32.min(1.0, std.f32.max(0.0, c))
+    let out = c + shadow * low * low * low + high * c * c
+    std.f32.clamp(out * 258.0, 0.0, 255.0).to_u32().to_u8()
+}
+
+/// Lookup for each channel: cold teal shadows, warm highlights.
+pub fn grade_table() -> Vec<u8> {
+    let lut: Vec<u8> = []
+    for i in 0..512u64 { lut.push(tone(i.to_f32() / 255.0, -0.006, 0.040)) }
+    for i in 0..512u64 { lut.push(tone(i.to_f32() / 255.0, 0.008, 0.008)) }
+    for i in 0..512u64 { lut.push(tone(i.to_f32() / 255.0, 0.034, -0.040)) }
+    lut
+}
+
+/// Reads the puddle mask that belongs to the current street.
+fn Stage.load_wet(mut s: zombie.Stage, loc: u64) {
+    let rows = (s.frame.h + 1) / 2
+    let wet: Vec<u8> = []
+    std.Vec.resize_u8(mut wet, (WET_W * rows).to_u64(), 0u8)
+    let id = zombie.SPR_WET + loc
+    if id < s.art.sprites.len() {
+        let m = s.art.sprites[id]
+        // The street picture is anchored at the bottom of the screen.
+        let skip = (920 - s.frame.h) / 2
+        for y in 0..rows {
+            let sy = y + skip
+            if sy < 0 || sy >= m.h { continue }
+            for x in 0..std.num.min<i64>(WET_W, m.w) {
+                wet[(y * WET_W + x).to_u64()] = s.art.data[m.off + ((sy * m.w + x) * 4 + 3).to_u64()]
+            }
+        }
+    }
+    s.wet = move wet
+}
+
+fn Stage.wet_at(s: zombie.Stage, x: i64, y: i64) -> u32 {
+    let at = ((y / 2) * WET_W + x / 2).to_u64()
+    if at < s.wet.len() { s.wet[at].to_u32() } else { 0 }
+}
+
+/// A fresh pool of blood mirrors like water.
+fn Stage.soak(mut s: zombie.Stage, id: u64, x: f32, y: f32) {
+    if id >= s.art.sprites.len() { return }
+    let p = s.art.sprites[id]
+    let left = x.to_i64() - p.px
+    let top = y.to_i64() - p.py
+    for sy in 0..p.h / 2 {
+        for sx in 0..p.w / 2 {
+            let dx = left + sx * 2
+            let dy = top + sy * 2
+            if dx < 0 || dy < 0 || dx >= 400 || dy >= s.frame.h { continue }
+            let a = s.art.data[p.off + ((sy * 2 * p.w + sx * 2) * 4 + 3).to_u64()].to_u32()
+            if a < 128 { continue }
+            let at = ((dy / 2) * WET_W + dx / 2).to_u64()
+            if at < s.wet.len() && s.wet[at] < 170u8 { s.wet[at] = 170u8 }
+        }
+    }
+}
+
+/// Draws the mirror image of a sprite below its feet, only where the ground is wet.
+fn Stage.mirror(mut s: zombie.Stage, id: u64, x: f32, y: f32, tick: u64) {
+    if id >= s.art.sprites.len() { return }
+    let p = s.art.sprites[id]
+    let left = x.to_i64() - p.px
+    let feet = y.to_i64() + p.h / 3
+    for row in 0..p.h {
+        let dy = feet + row
+        if dy < 0 || dy >= s.frame.h { continue }
+        let sy = p.h - 1 - row
+        let ripple = (std.f32.sin((dy.to_f32() + tick.to_f32() * 1.3) * 0.55) * 2.0).to_i64()
+        let fade = 210 - (row * 120 / p.h).to_u32()
+        for sx in 0..p.w {
+            let dx = left + sx + ripple
+            if dx < 0 || dx >= 400 { continue }
+            let wet = s.wet_at(dx, dy)
+            if wet < 30 { continue }
+            let at = p.off + ((sy * p.w + sx) * 4).to_u64()
+            let a = s.art.data[at + 3].to_u32() * wet / 255 * fade / 255
+            if a == 0 { continue }
+            let q = ((dy * 400 + dx) * 4).to_u64()
+            s.frame.px[q] = ((s.frame.px[q].to_u32() * (255 - a) + s.art.data[at].to_u32() * a) / 255).to_u8()
+            s.frame.px[q + 1] = ((s.frame.px[q + 1].to_u32() * (255 - a) + s.art.data[at + 1].to_u32() * a) / 255).to_u8()
+            s.frame.px[q + 2] = ((s.frame.px[q + 2].to_u32() * (255 - a) + s.art.data[at + 2].to_u32() * a) / 255).to_u8()
+        }
+    }
+}
+
+fn Stage.reflections(mut s: zombie.Stage, g: zombie.Game, sx: f32, sy: f32) {
+    for z in g.zeds {
+        if z.y < -10.0 { continue }
+        s.mirror(zombie.SPR_ZOMBIE + z.kind.to_u64() * 5 + ((z.anim / 4) % 4).to_u64(), z.x + sx, z.y + sy, g.tick)
+    }
+    for p in g.props {
+        if p.z < 30.0 { s.mirror(if p.kind == 0 { zombie.SPR_REDBARREL } else { zombie.SPR_CRATE }, p.x + sx, p.y + sy, g.tick) }
+    }
+    s.mirror(zombie.SPR_BARREL, 56.0 + sx, g.wall_y() - 110.0 + sy, g.tick)
+    s.mirror(zombie.SPR_BARREL, 344.0 + sx, g.wall_y() - 330.0 + sy, g.tick)
+}
+
+/// The long smeared reflection of a light on wet ground.
+fn Stage.wet_glow(mut s: zombie.Stage, x: f32, y: f32, rx: f32, ry: f32, col: zombie.Color, tick: u64) {
+    let y0 = std.num.max<i64>(0, (y - ry).to_i64())
+    let y1 = std.num.min<i64>(s.frame.h, (y + ry).to_i64())
+    let x0 = std.num.max<i64>(0, (x - rx).to_i64())
+    let x1 = std.num.min<i64>(400, (x + rx).to_i64())
+    for yy in y0..y1 {
+        let dy = (yy.to_f32() - y) / ry
+        let ripple = 0.86 + 0.14 * std.f32.sin((yy.to_f32() + tick.to_f32()) * 0.7)
+        for xx in x0..x1 {
+            let wet = s.wet_at(xx, yy)
+            if wet < 30 { continue }
+            let dx = (xx.to_f32() - x) / rx
+            let k = 1.0 - dx * dx - dy * dy
+            if k <= 0.0 { continue }
+            let a = (k * ripple * wet.to_f32()).to_u32()
+            let q = ((yy * 400 + xx) * 4).to_u64()
+            s.frame.px[q] = std.num.min<u32>(255, s.frame.px[q].to_u32() + col.r * a / 256).to_u8()
+            s.frame.px[q + 1] = std.num.min<u32>(255, s.frame.px[q + 1].to_u32() + col.g * a / 256).to_u8()
+            s.frame.px[q + 2] = std.num.min<u32>(255, s.frame.px[q + 2].to_u32() + col.b * a / 256).to_u8()
+        }
+    }
+}
+
+fn Stage.wet_lights(mut s: zombie.Stage, g: zombie.Game, sx: f32, sy: f32) {
+    let wall = g.wall_y()
+    if g.event != zombie.EVENT_BLACKOUT {
+        s.wet_glow(56.0, wall - 60.0, 30.0, 90.0, zombie.rgb(180, 84, 22), g.tick)
+        s.wet_glow(344.0, wall - 280.0, 30.0, 90.0, zombie.rgb(180, 84, 22), g.tick)
+        s.wet_glow(84.0, g.h * 0.30, 46.0, 130.0, zombie.rgb(40, 52, 76), g.tick)
+        s.wet_glow(316.0, g.h * 0.60, 46.0, 130.0, zombie.rgb(60, 48, 32), g.tick)
+    }
+    if g.flash > 0 && g.save.weapon <= 4 {
+        s.wet_glow(200.0 + std.f32.sin(g.angle) * 90.0, g.hero_y() - std.f32.cos(g.angle) * 90.0, 34.0, 80.0, zombie.rgb(200, 140, 50), g.tick)
+    }
+    for b in g.blasts {
+        if b.age < 8 { s.wet_glow(b.x + sx, b.y + sy + 30.0, b.r, b.r * 1.5, zombie.rgb(220, 120, 30), g.tick) }
+    }
+    for z in g.zeds {
+        if zombie.is_boss(z.kind) { s.wet_glow(z.x + sx, z.y + sy + 70.0, 40.0, 80.0, zombie.rgb(200, 20, 16), g.tick) }
+    }
+}
+
+fn Stage.clear_bloom(mut s: zombie.Stage) {
+    let rows = s.frame.h / 4 + 2
+    if s.bloom.h != rows { s.bloom = zombie.Canvas.new(101, rows) }
+    let n = s.bloom.px.len()
+    for i in 0..n { s.bloom.px[i] = 0u8 }
+}
+
+/// Something that shines: drawn sharp, and once more wide and soft into the bloom layer.
+fn Stage.emit(mut s: zombie.Stage, x: f32, y: f32, radius: f32, col: zombie.Color) {
+    s.frame.glow(x, y, radius, col)
+    if radius < 2.5 { s.bloom.glow(x / 4.0, y / 4.0, 2.2, zombie.rgb(col.r / 5, col.g / 5, col.b / 5)) }
+    else { s.bloom.glow(x / 4.0, y / 4.0, radius * 0.45 + 1.0, zombie.rgb(col.r / 4, col.g / 4, col.b / 4)) }
+}
+
+fn Stage.emit_streak(mut s: zombie.Stage, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, col: zombie.Color) {
+    s.frame.streak(x0, y0, x1, y1, radius, col)
+    s.bloom.streak(x0 / 4.0, y0 / 4.0, x1 / 4.0, y1 / 4.0, radius * 0.5 + 0.8, zombie.rgb(col.r / 7, col.g / 7, col.b / 7))
+}
+
+/// Signs and lamps that belong to a place.
+fn Stage.scenery(mut s: zombie.Stage, g: zombie.Game) {
+    if g.event == zombie.EVENT_BLACKOUT { return }
+    let loc = g.ground_loc
+    let flicker = (g.tick * 7 + g.tick / 11) % 43 != 0
+    if loc == 1 && flicker {
+        s.label(zombie.SPR_FONT_M, 94, 134, "TANKSTELLE", zombie.rgb(255, 90, 150), 1)
+        for i in 0..7u64 { s.emit(46.0 + i.to_f32() * 16.0, 134.0, 13.0, zombie.rgb(70, 8, 40)) }
+        s.frame.rect(40, 150, 108, 2, zombie.rgb(80, 220, 255), 255, 0)
+        s.emit_streak(40.0, 151.0, 148.0, 151.0, 4.0, zombie.rgb(30, 130, 170))
+    } else if loc == 2 {
+        let f = 0.8 + 0.2 * std.f32.sin(g.tick.to_f32() * 0.37)
+        for y in [g.h * 0.2, g.h * 0.55] {
+            for x in [30.0f32, 370.0] {
+                s.emit(x, y, 9.0 * f, zombie.rgb(90, 190, 110))
+                s.emit(x, y, 3.0, zombie.rgb(200, 255, 190))
+            }
+        }
+    } else if loc == 3 && (g.tick / 20) % 2 == 0 {
+        for y in [g.h * 0.18, g.h * 0.5] {
+            for x in [43.0f32, 357.0] {
+                s.emit(x, y, 14.0, zombie.rgb(200, 30, 20))
+                s.emit(x, y, 4.0, zombie.rgb(255, 190, 160))
+            }
+        }
+    }
+}
+
+/// Dust and embers in the air; rain rings and drops on the lens during a storm.
+fn Stage.weather(mut s: zombie.Stage, g: zombie.Game) {
+    let t = g.tick
+    let h = s.frame.h.to_u64()
+    for i in 0..44u64 {
+        let x = ((i * 137 + t * (1 + i % 3) / 2) % 420).to_f32() - 10.0 + std.f32.sin((t + i * 40).to_f32() * 0.04) * 9.0
+        let y = ((i * 263 + t * (1 + i % 2) / 3) % h).to_f32()
+        s.frame.glow(x, y, 1.2 + (i % 3).to_f32() * 0.5, zombie.rgb(52, 56, 66))
+    }
+    for i in 0..16u64 {
+        let age = (t + i * 13) % 52
+        let base = if i % 2 == 0 { 56.0f32 } else { 344.0 }
+        let by = g.wall_y() - (if i % 2 == 0 { 118.0f32 } else { 338.0 })
+        let x = base + std.f32.sin((age + i * 7).to_f32() * 0.19) * (4.0 + age.to_f32() * 0.35)
+        let k = (52 - age).to_u32() * 4
+        s.emit(x, by - age.to_f32() * 2.6, 1.8, zombie.rgb(k, k / 2, k / 10))
+    }
+    if g.event != zombie.EVENT_STORM { return }
+    for i in 0..70u64 {
+        let age = (t + i * 7) % 9
+        let round = (t + i * 7) / 9
+        let x = ((i * 89 + round * 157) % 392).to_i64() + 4
+        let y = ((i * 211 + round * 331) % (h - 8)).to_i64() + 4
+        if s.wet_at(x, y) < 60 { continue }
+        let r = age.to_i64() + 1
+        let col = zombie.rgb(150, 175, 215)
+        let a = 190 - age.to_u32() * 20
+        s.frame.rect(x - r, y - r / 2, r * 2, 1, col, a, 0)
+        s.frame.rect(x - r, y + r / 2, r * 2, 1, col, a, 0)
+        s.frame.rect(x - r - 1, y - r / 4, 1, std.num.max<i64>(1, r / 2), col, a, 0)
+        s.frame.rect(x + r, y - r / 4, 1, std.num.max<i64>(1, r / 2), col, a, 0)
+    }
+}
+
+fn hump(v: f32) -> f32 { std.f32.sin(v) }
+
+/// Fog and light shafts change slowly, so they are recomputed only every third frame.
+fn Stage.atmosphere(mut s: zombie.Stage, g: zombie.Game) {
+    let n = s.bloom.px.len()
+    if s.age == 0 || s.haze.len() != n || g.lightning > 0 {
+        s.fill_haze(g)
+    }
+    s.age = (s.age + 1) % 3
+    for i in 0..n { s.bloom.px[i] = std.num.min<u32>(255, s.bloom.px[i].to_u32() + s.haze[i].to_u32()).to_u8() }
+}
+
+/// Fills the fog, vignette and light-shaft grids.
+fn Stage.fill_haze(mut s: zombie.Stage, g: zombie.Game) {
+    let fog = if g.event == zombie.EVENT_BLOODMOON { zombie.rgb(74, 14, 18) }
+        else if g.event == zombie.EVENT_BLACKOUT { zombie.rgb(8, 10, 18) }
+        else if g.event == zombie.EVENT_STORM { zombie.rgb(46, 58, 80) }
+        else if g.ground_loc == 2 { zombie.rgb(34, 60, 50) }
+        else if g.ground_loc == 1 { zombie.rgb(52, 40, 56) }
+        else { zombie.rgb(34, 46, 70) }
+    let lit = g.event != zombie.EVENT_BLACKOUT
+    let wall = g.wall_y()
+    let time = g.tick.to_f32()
+    let sin = std.f32.sin(g.angle)
+    let cos = std.f32.cos(g.angle)
+    let gw = s.bloom.w
+    let gh = s.bloom.h
+    let keep: Vec<u16> = []
+    let haze: Vec<u8> = []
+    std.Vec.resize_u8(mut haze, s.bloom.px.len(), 0u8)
+    for gy in 0..gh {
+        let y = (gy * 4).to_f32()
+        let far = std.f32.max(0.0, 1.0 - y / wall)
+        for gx in 0..gw {
+            let x = (gx * 4).to_f32()
+            // Exponential fog that thickens into the distance and drifts.
+            let drift = 1.0 + 0.45 * hump(x * 0.031 + time * 0.021) * hump(y * 0.023 - time * 0.017) + 0.25 * hump((x + y) * 0.052 - time * 0.034)
+            let d = far * far * drift * 0.9
+            let f = d / (1.0 + d) * 0.95
+            let r = fog.r.to_f32() * f
+            let gg = fog.g.to_f32() * f
+            let b = fog.b.to_f32() * f
+            // The hero's torch.
+            let dx = x - 200.0
+            let dy = y - g.hero_y()
+            let dist = std.f32.sqrt(dx * dx + dy * dy) + 1.0
+            let cone = (dx * sin - dy * cos) / dist
+            if cone > 0.93 && dist < 560.0 {
+                let k = (cone - 0.93) / 0.07 * 0.45 * (1.0 - dist / 560.0) * std.f32.min(1.0, dist / 90.0) * (0.75 + 0.25 * drift)
+                r += 46.0 * k
+                gg += 46.0 * k
+                b += 40.0 * k
+            }
+            if lit {
+                // Two street lamps with visible shafts.
+                for n in 0..2u64 {
+                    let lx = if n == 0 { -6.0f32 } else { 406.0 }
+                    let ly = if n == 0 { g.h * 0.12 } else { g.h * 0.44 }
+                    let ax = if n == 0 { 0.74f32 } else { -0.76 }
+                    let ex = x - lx
+                    let ey = y - ly
+                    let len = std.f32.sqrt(ex * ex + ey * ey) + 1.0
+                    let c = (ex * ax + ey * 0.66) / len
+                    if c <= 0.9 || len >= 360.0 { continue }
+                    let ray = 0.68 + 0.32 * hump((ex * 0.66 - ey * ax) / len * 46.0 + time * 0.02)
+                    let k = (c - 0.9) / 0.1 * (1.0 - len / 360.0) * ray
+                    r += (if n == 0 { 40.0f32 } else { 66.0 }) * k
+                    gg += (if n == 0 { 54.0f32 } else { 52.0 }) * k
+                    b += (if n == 0 { 82.0f32 } else { 28.0 }) * k
+                }
+            }
+            let q = ((gy * gw + gx) * 4).to_u64()
+            haze[q] = std.num.min<u32>(255, r.to_u32()).to_u8()
+            haze[q + 1] = std.num.min<u32>(255, gg.to_u32()).to_u8()
+            haze[q + 2] = std.num.min<u32>(255, b.to_u32()).to_u8()
+            let ex = (x - 200.0) / 200.0
+            let ey = (y / s.frame.h.to_f32()) * 2.0 - 1.0
+            let edge = 1.0 - 0.17 * ex * ex * ex * ex - 0.2 * ey * ey * ey * ey
+            keep.push((256.0 * (1.0 - f * 0.55) * std.f32.max(0.55, edge)).to_u32().to_u16())
+        }
+    }
+    s.keep = move keep
+    s.haze = move haze
+}
+
+/// The final pass: fog and vignette, plus bloom and shafts, through the filmic grade.
+fn Stage.composite(mut s: zombie.Stage) {
+    let gw = s.bloom.w.to_u64()
+    if s.keep.len() < gw * s.bloom.h.to_u64() { return }
+    let row: Vec<u32> = []
+    for _i in 0..gw * 4 { row.push(0) }
+    for y in 0..s.frame.h {
+        let fy = (y % 4).to_u32()
+        let base = (y / 4).to_u64() * gw
+        for gx in 0..gw {
+            let a = (base + gx) * 4
+            let b = a + gw * 4
+            row[gx * 4] = s.bloom.px[a].to_u32() * (4 - fy) + s.bloom.px[b].to_u32() * fy
+            row[gx * 4 + 1] = s.bloom.px[a + 1].to_u32() * (4 - fy) + s.bloom.px[b + 1].to_u32() * fy
+            row[gx * 4 + 2] = s.bloom.px[a + 2].to_u32() * (4 - fy) + s.bloom.px[b + 2].to_u32() * fy
+            row[gx * 4 + 3] = s.keep[base + gx].to_u32() * (4 - fy) + s.keep[base + gw + gx].to_u32() * fy
+        }
+        let line = (y * 400 * 4).to_u64()
+        for cell in 0..100u64 {
+            let at = cell * 4
+            let r0 = row[at]
+            let g0 = row[at + 1]
+            let b0 = row[at + 2]
+            let k0 = row[at + 3]
+            let r1 = row[at + 4]
+            let g1 = row[at + 5]
+            let b1 = row[at + 6]
+            let k1 = row[at + 7]
+            for half in 0..2u32 {
+                // Fog and bloom are so soft that one value serves two pixels.
+                let wa = 7 - half * 4
+                let wb = 8 - wa
+                let k = (k0 * wa + k1 * wb) / 32
+                let ar = (r0 * wa + r1 * wb) / 32
+                let ag = (g0 * wa + g1 * wb) / 32
+                let ab = (b0 * wa + b1 * wb) / 32
+                let q = line + (cell * 4 + half.to_u64() * 2) * 4
+                for p in 0..2u64 {
+                    let at2 = q + p * 4
+                    s.frame.px[at2] = s.lut[std.num.min<u32>(511, s.frame.px[at2].to_u32() * k / 256 + ar).to_u64()]
+                    s.frame.px[at2 + 1] = s.lut[512 + std.num.min<u32>(511, s.frame.px[at2 + 1].to_u32() * k / 256 + ag).to_u64()]
+                    s.frame.px[at2 + 2] = s.lut[1024 + std.num.min<u32>(511, s.frame.px[at2 + 2].to_u32() * k / 256 + ab).to_u64()]
+                }
+            }
+        }
+    }
+}
+
+/// Things on the camera itself: blood when the barricade is hit, water in a storm.
+fn Stage.lens(mut s: zombie.Stage, g: zombie.Game) {
+    if g.screen != zombie.S_PLAY { return }
+    if g.hurt > 0 {
+        let a = std.num.min<u32>(235, g.hurt * 34)
+        s.frame.sprite(s.art, zombie.SPR_POOL, 14.0, g.h * 0.72, zombie.WHITE, a, 0)
+        s.frame.sprite(s.art, zombie.SPR_POOL + 2, 392.0, g.h * 0.58, zombie.WHITE, a, 0)
+        s.frame.sprite(s.art, zombie.SPR_SPLAT + 1, 40.0, g.h * 0.6, zombie.WHITE, a, 0)
+    }
+    if g.event == zombie.EVENT_STORM {
+        for i in 0..14u64 {
+            let age = (g.tick + i * 31) % 120
+            let x = ((i * 151 + (g.tick + i * 31) / 120 * 73) % 380).to_i64() + 10
+            let y = ((i * 277 + (g.tick + i * 31) / 120 * 191) % (s.frame.h.to_u64() - 120)).to_i64() + 60 + (age / 8).to_i64()
+            let a = 110 - std.num.min<u32>(100, age.to_u32())
+            s.frame.rect(x, y, 6, 8, zombie.rgb(150, 180, 220), a, 3)
+            s.frame.rect(x + 1, y + 1, 2, 2, zombie.WHITE, a * 2, 1)
+        }
+    }
+}

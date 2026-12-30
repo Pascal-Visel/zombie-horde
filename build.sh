@@ -7,7 +7,7 @@ BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
 JAR=$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)
 rm -rf build && mkdir -p build/lib/arm64-v8a
 blood pkg fetch
-blood build --emit cdylib --target android-arm64 -o build/lib/arm64-v8a/libapp.so
+blood build --release --emit cdylib --target android-arm64 -o build/lib/arm64-v8a/libapp.so
 NM=$(find "$ANDROID_NDK_HOME" -name llvm-nm | head -1)
 "$NM" -D --defined-only build/lib/arm64-v8a/libapp.so | grep -q ' zombie_on_create$'
 "$BT/aapt2" link -o build/unaligned.apk --manifest AndroidManifest.xml -I "$JAR" -A assets \

@@ -23,6 +23,8 @@ pub struct Host {
     pub last_ns: u64
     pub acc_ns: u64
     pub texture: u64
+    pub shown_ns: u64
+    pub frame_ns: u64
 }
 
 /// The C host's entry point. Blood libraries hide C symbols, so the manifest starts this export instead.
@@ -81,7 +83,7 @@ pub fn open(snapshot: [u8]) -> u64 needs { Native } {
     let game = zombie.Game.new(load_save())
     let surface = ui.android.Surface.new<zombie.Msg>(32, ui.tokens.Theme.Dark)
     let screen = zombie.Screen { image: ui.ImageId.none(), w: 400.0, h: 860.0 }
-    let host = zombie.Host { surface: move surface, screen, stage: move stage, game: move game, last_ns: 0, acc_ns: 0, texture: 0 }
+    let host = zombie.Host { surface: move surface, screen, stage: move stage, game: move game, last_ns: 0, acc_ns: 0, texture: 0, shown_ns: 0, frame_ns: 0 }
     match move std.hot.try_box_new(move host) {
         .Ok(handle) => handle
         .Err(_) => 0
@@ -113,6 +115,7 @@ priv fn Host.tick(mut h: zombie.Host, now_ns: u64) -> bool {
 /// Renders the frame and hands it to the GPU as the window's only image. The mobile surface keeps
 /// its `ui.Window` headless, so the upload goes to the host directly.
 priv fn Host.present(mut h: zombie.Host, handle: u64) needs { ui.WindowHost } {
+    h.stage.alpha = h.acc_ns.to_f32() / STEP_NS.to_f32()
     h.stage.render(mut h.game)
     let w = h.stage.frame.w.to_u64()
     let ht = h.stage.frame.h.to_u64()
@@ -159,7 +162,15 @@ pub fn event(
     if kind != ui.engine.EV_KEY {
         ui.android.route(mut h.surface.inner.window, mut h.screen, ev)
     }
-    if stepped {
+    // While playing, every display refresh gets a new picture (at most about 70 a second).
+    let smooth = kind == ui.engine.EV_TICK && h.game.screen == zombie.S_PLAY && now_ns > h.shown_ns + 14_000_000
+    if stepped || smooth {
+        if h.game.screen == zombie.S_PLAY && h.shown_ns > 0 && now_ns > h.shown_ns && now_ns - h.shown_ns < 500_000_000 {
+            // A running average of the time between pictures.
+            h.frame_ns = if h.frame_ns == 0 { now_ns - h.shown_ns } else { (h.frame_ns * 15 + (now_ns - h.shown_ns)) / 16 }
+            h.stage.fps = 1_000_000_000 / std.num.max<u64>(1, h.frame_ns)
+        }
+        h.shown_ns = now_ns
         h.present(handle)
         h.surface.inner.window.invalidate()
         h.surface.frame(h.screen, handle)

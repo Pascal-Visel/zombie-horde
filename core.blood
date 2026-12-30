@@ -163,7 +163,14 @@ pub struct Zed {
     pub drift: f32
     pub shield: f32
     pub burn: u32
+    /// Position one step ago, so the picture can move more smoothly than the rules run.
+    pub px: f32
+    pub py: f32
 }
+
+/// A flying body part; it becomes a stain on the ground when it lands.
+@derive(Copy)
+pub struct Gib { pub x: f32, pub y: f32, pub z: f32, pub vx: f32, pub vy: f32, pub vz: f32, pub kind: u64, pub turn: u64 }
 
 @derive(Copy)
 pub struct Bullet {
@@ -271,6 +278,9 @@ pub struct Game {
     pub slow: u32
     pub page: u32
     pub ground_loc: u64
+    pub gibs: Vec<zombie.Gib>
+    /// Blood left on the barricade.
+    pub smears: Vec<zombie.Stamp>
 }
 
 pub fn Game.new(move save: zombie.Save) -> zombie.Game {
@@ -282,7 +292,7 @@ pub fn Game.new(move save: zombie.Save) -> zombie.Game {
         merc_cool: [0u32, 0], merc_angle: [0.0f32, 0.0], turret_cool: [0u32, 0], turret_angle: [0.0f32, 0.0],
         shake: 0.0, hurt: 0, banner: 0, earned: 0, clear_ground: true, dirty: false, confirm: false,
         event: 0, lightning: 0, props: [], crate_in: 500, arcs: [], fuses: [], notes: [],
-        ab_cool: [0u32, 0, 0], slow: 0, page: 0, ground_loc: 0,
+        ab_cool: [0u32, 0, 0], slow: 0, page: 0, ground_loc: 0, gibs: [], smears: [],
     }
 }
 
@@ -348,7 +358,7 @@ pub fn zed_hp(kind: u32, wave: u32) -> f32 {
     let base: f32 = if kind == 0 { 30.0 } else if kind == 1 { 20.0 } else if kind == 2 { 150.0 } else if kind == 3 { 44.0 } else if kind == 4 { 36.0 }
         else if kind == 5 { 900.0 } else if kind == 6 { 40.0 } else if kind == 7 { 50.0 } else if kind == 8 { 70.0 } else if kind == 9 { 12.0 } else if kind == 10 { 850.0 } else { 1400.0 }
     let w = wave.to_f32() - 1.0
-    base * (1.0 + 0.14 * w + 0.012 * w * w)
+    base * (1.0 + 0.14 * w + 0.02 * w * w)
 }
 fn zed_speed(kind: u32) -> f32 {
     if kind == 0 { 1.15 } else if kind == 1 { 2.5 } else if kind == 2 { 0.7 } else if kind == 3 { 1.0 } else if kind == 4 { 1.45 }
@@ -379,7 +389,7 @@ fn Game.sound(mut g: zombie.Game, id: u32) {
 
 fn Game.burst(mut g: zombie.Game, x: f32, y: f32, n: u64, speed: f32, r: u32, gr: u32, b: u32, glow: bool) {
     for _i in 0..n {
-        if g.sparks.len() >= 260 { return }
+        if g.sparks.len() >= 420 { return }
         let a = g.frand(0.0, 6.283)
         let v = g.frand(speed * 0.3, speed)
         let life = 6 + g.random(12).to_u32()
@@ -388,8 +398,47 @@ fn Game.burst(mut g: zombie.Game, x: f32, y: f32, n: u64, speed: f32, r: u32, gr
     }
 }
 
+/// Blood thrown out behind a hit, along the bullet's path.
+fn Game.spray(mut g: zombie.Game, x: f32, y: f32, vx: f32, vy: f32, kind: u32) {
+    let green = kind == zombie.Z_BROOD || kind == zombie.Z_SPITTER
+    for _i in 0..5u64 {
+        if g.sparks.len() >= 420 { break }
+        let k = g.frand(0.12, 0.45)
+        let side = g.frand(-1.6, 1.6)
+        let life = 7 + g.random(9).to_u32()
+        let size = g.frand(1.5, 3.6)
+        g.sparks.push(zombie.Spark { x, y, vx: vx * k + side, vy: vy * k + side * 0.4, life, size, r: if green { 90 } else { 168 }, g: if green { 150 } else { 6 }, b: 10, glow: false })
+    }
+    if g.random(100) < 22 { g.stamp(zombie.SPR_SPLAT + g.random(4), x + vx * 1.2, y + vy * 1.2) }
+}
+
+fn Game.dismember(mut g: zombie.Game, x: f32, y: f32, n: u64) {
+    for _i in 0..n {
+        if g.gibs.len() >= 60 { break }
+        let vx = g.frand(-4.5, 4.5)
+        let vy = g.frand(-4.0, 3.0)
+        let vz = g.frand(4.0, 9.0)
+        let kind = g.random(6)
+        let turn = g.random(4)
+        g.gibs.push(zombie.Gib { x, y, z: 8.0, vx, vy, vz, kind, turn })
+    }
+    g.burst(x, y, n * 3, 7.0, 176, 8, 14, false)
+}
+
+fn Game.smear(mut g: zombie.Game, x: f32) {
+    let sprite = zombie.SPR_SPLAT + g.random(4)
+    let px = x + g.frand(-22.0, 22.0)
+    let py = g.wall_y() + g.frand(2.0, 34.0)
+    if g.smears.len() >= 36 {
+        let at = g.random(36)
+        g.smears[at] = zombie.Stamp { sprite, x: px, y: py }
+    } else {
+        g.smears.push(zombie.Stamp { sprite, x: px, y: py })
+    }
+}
+
 fn Game.stamp(mut g: zombie.Game, sprite: u64, x: f32, y: f32) {
-    if g.stamps.len() < 40 { g.stamps.push(zombie.Stamp { sprite, x, y }) }
+    if g.stamps.len() < 90 { g.stamps.push(zombie.Stamp { sprite, x, y }) }
 }
 
 // ----------------------------------------------------------------- flow
@@ -399,6 +448,8 @@ fn Game.reset_field(mut g: zombie.Game) {
     g.ids = []
     g.bullets = []
     g.sparks = []
+    g.gibs = []
+    g.smears = []
     g.blasts = []
     g.acids = []
     g.aiming = false
@@ -414,6 +465,8 @@ fn Game.reset_field(mut g: zombie.Game) {
     g.notes = []
     g.slow = 0
     g.lightning = 0
+    g.gibs = []
+    g.smears = []
     g.event = zombie.EVENT_NONE
 }
 
@@ -551,7 +604,7 @@ pub fn Game.add_zed(mut g: zombie.Game, kind: u32, x: f32, y: f32) {
     let anim = g.random(16).to_u32()
     let drift = g.frand(-0.22, 0.22)
     let shield: f32 = if kind == zombie.Z_SHIELD { hp * 1.8 } else { 0.0 }
-    g.zeds.push(zombie.Zed { x, y, kind, hp, max: hp, hit: 0, anim, cool: 0, drift, shield, burn: 0 })
+    g.zeds.push(zombie.Zed { x, y, kind, hp, max: hp, hit: 0, anim, cool: 0, drift, shield, burn: 0, px: x, py: y })
     g.ids.push(g.next_id)
     g.next_id += 1
 }
@@ -792,6 +845,7 @@ fn Game.move_bullets(mut g: zombie.Game) {
             if b.kind != zombie.B_FLAME {
                 if !is_boss(z.kind) && z.kind != zombie.Z_BRUTE { g.zeds[i].y = z.y - 2.5 }
                 g.burst(z.x, z.y, 4, 4.5, 150, 12, 16, false)
+                g.spray(z.x, z.y, b.vx, b.vy, z.kind)
             }
             b.last = g.ids[i]
             if b.pierce > 0 {
@@ -842,7 +896,9 @@ fn Game.move_zeds(mut g: zombie.Game) {
     let burn_damage = 0.3 + zed_hp(zombie.Z_WALKER, g.save.wave) * 0.012
     for i in 0..g.zeds.len() {
         let z = g.zeds[i]
-        if z.hp <= 0.0 { continue }
+        z.px = z.x
+        z.py = z.y
+        if z.hp <= 0.0 { g.zeds[i] = z; continue }
         z.anim += 1
         if z.hit > 0 { z.hit -= 1 }
         if z.cool > 0 && (g.slow == 0 || g.tick % 3 == 0) { z.cool -= 1 }
@@ -881,6 +937,7 @@ fn Game.move_zeds(mut g: zombie.Game) {
                 } else {
                     z.cool = 24
                     g.damage_wall(zed_bite(z.kind))
+                    g.smear(z.x)
                     if z.kind == zombie.Z_BOSS && g.zeds.len() < 40 {
                         g.add_zed(zombie.Z_RUNNER, std.f32.clamp(z.x - 60.0, 60.0, 340.0), z.y - 80.0)
                     }
@@ -923,7 +980,11 @@ fn Game.bury(mut g: zombie.Game) {
         if steal > 0 { g.save.wall_hp = std.num.min<i64>(g.max_wall(), g.save.wall_hp + steal) }
         g.earned += reward
         g.save.kills += 1
+        g.stamp(zombie.SPR_POOL + g.random(4), z.x + g.frand(-8.0, 8.0), z.y + g.frand(-4.0, 10.0))
         g.stamp(zombie.SPR_ZOMBIE + z.kind.to_u64() * 5 + 4, z.x, z.y)
+        let torn = false
+        for b in g.blasts { if std.f32.hypot(b.x - z.x, b.y - z.y) < b.r + 20.0 { torn = true } }
+        g.dismember(z.x, z.y, if is_boss(z.kind) { 18 } else if torn || z.kind == zombie.Z_EXPLODER { 7 } else { 2 + g.random(2) })
         g.stamp(zombie.SPR_SPLAT + g.random(4), z.x + g.frand(-12.0, 12.0), z.y + g.frand(-12.0, 12.0))
         g.burst(z.x, z.y, if is_boss(z.kind) { 40 } else { 9 }, 5.0, 130, 8, 12, false)
         g.sound(zombie.SFX_SPLAT)
@@ -956,6 +1017,23 @@ fn Game.fade(mut g: zombie.Game) {
         sparks.push(p)
     }
     g.sparks = move sparks
+    let gibs: Vec<zombie.Gib> = []
+    let landed: Vec<zombie.Gib> = []
+    for first in g.gibs {
+        let p = first
+        p.x = std.f32.clamp(p.x + p.vx, 8.0, 392.0)
+        p.y += p.vy
+        p.z += p.vz
+        p.vz -= 1.1
+        if g.tick % 3 == 0 { p.turn = (p.turn + 1) % 4 }
+        if p.z <= 0.0 { landed.push(p) } else { gibs.push(p) }
+    }
+    g.gibs = move gibs
+    for p in landed {
+        g.stamp(zombie.SPR_SPLAT + g.random(4), p.x, p.y)
+        g.stamp(zombie.SPR_GIB + p.kind * 4 + p.turn, p.x, p.y)
+    }
+    for p in g.gibs { g.burst(p.x, p.y - p.z, 1, 1.0, 150, 10, 14, false) }
     let blasts: Vec<zombie.Blast> = []
     for b in g.blasts {
         if b.age < 11 { blasts.push(zombie.Blast { x: b.x, y: b.y, r: b.r, age: b.age + 1 }) }

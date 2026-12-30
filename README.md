@@ -6,13 +6,18 @@ ziele mit dem Finger, kaufe zwischen den Wellen Waffen, Söldner und Geschützt�
 ## Spielen
 
 Die neueste APK liegt unter **Releases**. Finger halten und ziehen zum Zielen; unten die Waffe wechseln.
-Jede fünfte Welle kommt der Schlächter.
+Jede fünfte Welle kommt ein Boss (Schlächter, Brutmutter, Koloss). Nach jeder Welle wählst du einen
+von drei Perks. Rechts liegen Granate, Luftschlag und Zeitlupe; rote Fässer und Versorgungskisten
+kannst du abschießen. Alle drei Wellen wechselt der Ort, ab und zu gibt es Blutmond, Stromausfall
+oder Gewitter.
 
 ## Aufbau
 
 | Datei | Inhalt |
 |---|---|
 | `core.blood` | Spielregeln: Wellen, Zombies, Waffen, Helfer, Shop |
+| `extras.blood` | Perks, Ereignisse, Fähigkeiten, Kisten, Blitz |
+| `fx.blood` | Spiegelungen, Bloom, Nebel, Lichtkegel, Wetter, Farbkorrektur |
 | `pak.blood` | Software-Renderer: Sprites, Licht, Leuchteffekte, Text |
 | `view.blood` | Spielfeld, HUD, Menüs, Touch |
 | `main.blood` | Android-Anbindung |

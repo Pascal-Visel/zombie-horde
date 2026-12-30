@@ -221,13 +221,22 @@ pub fn Canvas.light(mut c: zombie.Canvas, lights: Vec<zombie.Light>, ar: f32, ag
             let rr = (grid[at + 3] * (8 - fy) + grid[at + row + 3] * fy) / 8
             let rg = (grid[at + 4] * (8 - fy) + grid[at + row + 4] * fy) / 8
             let rb = (grid[at + 5] * (8 - fy) + grid[at + row + 5] * fy) / 8
-            let end = std.num.min<i64>(c.w, gx * CELL + CELL)
-            for x in gx * CELL..end {
-                let fx = (x - gx * CELL).to_u32()
+            // One light value for every two pixels.
+            for pair in 0..4u32 {
+                let x = gx * CELL + pair.to_i64() * 2
+                if x + 1 >= c.w { break }
+                let wb = pair * 2
+                let wa = 8 - wb
+                let mr = (lr * wa + rr * wb) / 8
+                let mg = (lg * wa + rg * wb) / 8
+                let mb = (lb * wa + rb * wb) / 8
                 let q = ((y * c.w + x) * 4).to_u64()
-                c.px[q] = std.num.min<u32>(255, c.px[q].to_u32() * ((lr * (8 - fx) + rr * fx) / 8) / 256).to_u8()
-                c.px[q + 1] = std.num.min<u32>(255, c.px[q + 1].to_u32() * ((lg * (8 - fx) + rg * fx) / 8) / 256).to_u8()
-                c.px[q + 2] = std.num.min<u32>(255, c.px[q + 2].to_u32() * ((lb * (8 - fx) + rb * fx) / 8) / 256).to_u8()
+                c.px[q] = std.num.min<u32>(255, c.px[q].to_u32() * mr / 256).to_u8()
+                c.px[q + 1] = std.num.min<u32>(255, c.px[q + 1].to_u32() * mg / 256).to_u8()
+                c.px[q + 2] = std.num.min<u32>(255, c.px[q + 2].to_u32() * mb / 256).to_u8()
+                c.px[q + 4] = std.num.min<u32>(255, c.px[q + 4].to_u32() * mr / 256).to_u8()
+                c.px[q + 5] = std.num.min<u32>(255, c.px[q + 5].to_u32() * mg / 256).to_u8()
+                c.px[q + 6] = std.num.min<u32>(255, c.px[q + 6].to_u32() * mb / 256).to_u8()
             }
         }
     }

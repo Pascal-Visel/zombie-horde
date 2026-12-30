@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Draws every sprite of the game and packs them into assets/game.pak (+ ids.blood)."""
 import math, random, struct, os
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageChops
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,17 +32,53 @@ def line(d, pts, fill, w):
 def limb(d, pts, col, w):
     line(d, pts, (8, 8, 10, 255), w + 2); line(d, pts, col, w)
 
+# (roughness, metalness, clearcoat) of whatever is shaded next
+MAT = [.7, 0.0, 0.0]
+def material(rough, metal=0.0, coat=0.0): MAT[:] = [rough, metal, coat]
+
+LIGHT = np.array([-.52, -.62, .59]); LIGHT /= np.linalg.norm(LIGHT)
+HALF = LIGHT + np.array([0, 0, 1.0]); HALF /= np.linalg.norm(HALF)
+
+def blur(a, r): return np.asarray(Image.fromarray(np.clip(a * 255, 0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(r)), np.float32) / 255
+
+def normals(height, strength):
+    gy, gx = np.gradient(height)
+    n = np.dstack([-gx * strength, -gy * strength, np.ones_like(height)])
+    return n / np.linalg.norm(n, axis=2, keepdims=True)
+
+def brdf(alb, n, rough, metal, coat):
+    """Lambert plus GGX highlight; a flat surface keeps its albedo brightness."""
+    ndl = np.clip(n @ LIGHT, 0, 1); ndh = np.clip(n @ HALF, 0, 1)
+    flat = LIGHT[2]
+    diffuse = (.46 + .54 * ndl / flat)[..., None] * alb * (1 - .55 * metal)[..., None]
+    a2 = np.clip(rough, .08, 1) ** 4
+    dist = a2 / (np.pi * (ndh ** 2 * (a2 - 1) + 1) ** 2 + 1e-6)
+    f0 = .04 + (alb - .04) * metal[..., None]
+    spec = np.clip(dist * .25, 0, 2.2)[..., None] * f0 * ndl[..., None] * 1.6
+    env = metal[..., None] * alb * (.35 + .5 * np.clip(-n[..., 1] * 1.6 + .35, 0, 1))[..., None]
+    out = diffuse + spec + env
+    if coat > 0: out = out + (coat * np.clip(ndh, 0, 1) ** 90 * .75)[..., None]
+    return out
+
 def shade(im, amt=70):
-    """Soft top-left light and bottom-right shadow inside the silhouette."""
-    a = im.getchannel("A")
-    off = 3 * S
-    hi = ImageChops.subtract(a, ImageChops.offset(a, off, off)).filter(ImageFilter.GaussianBlur(S))
-    lo = ImageChops.subtract(a, ImageChops.offset(a, -off, -off)).filter(ImageFilter.GaussianBlur(S))
-    for mask, col, k in ((hi, (190, 205, 235), amt), (lo, (0, 0, 8), amt + 40)):
-        layer = Image.new("RGBA", im.size, col + (0,))
-        layer.putalpha(ImageChops.multiply(mask, a).point(lambda v: v * k // 255))
-        im = Image.alpha_composite(im, layer)
-    return im
+    """Bevelled edges, a bumpy surface and physically based lighting inside the silhouette."""
+    rough, metal, coat = MAT
+    arr = np.asarray(im, np.float32) / 255
+    alb, a = arr[..., :3], arr[..., 3]
+    lum = alb @ np.array([.3, .59, .11], np.float32)
+    solid = (a > .5).astype(np.float32)
+    # dark outlines and seams sit lower, so they read as gaps between parts
+    part = solid * (lum > .09)
+    grain = np.random.default_rng(int(a.sum()) % 100000).random(a.shape).astype(np.float32)
+    grain = blur(grain, S * .45) - .5
+    height = blur(part, S * 2.4) * 2.0 + blur(part, S * .7) * .8 + lum * .25 + grain * rough * .35
+    n = normals(height, S * 1.5 * amt / 70)
+    r = np.clip(rough + grain * .5, .08, 1)
+    out = brdf(alb, n, r, np.full(a.shape, metal, np.float32), coat)
+    # ambient occlusion along the seams
+    out *= (.72 + .28 * np.clip(blur(part, S * 1.6) * 1.35, 0, 1))[..., None]
+    res = np.dstack([np.clip(out, 0, 1), a])
+    return Image.fromarray((res * 255 + .5).astype(np.uint8), "RGBA")
 
 def speckle(im, rng, n, colors, rmin=.5, rmax=1.6):
     layer = Image.new("RGBA", im.size, (0, 0, 0, 0)); d = ImageDraw.Draw(layer)
@@ -58,6 +95,66 @@ def speckle(im, rng, n, colors, rmin=.5, rmax=1.6):
     return Image.alpha_composite(im, layer)
 
 # ---------------------------------------------------------------- ground
+WET = []
+
+def surface(base, seed, wet_count, wear=1.0):
+    """Litter, then a normal/roughness pass over the ground; puddles go into a mask for live reflections."""
+    rng = random.Random(seed * 77)
+    W, H = base.size
+    ov = Image.new("RGBA", (W * 2, H * 2), (0, 0, 0, 0)); d = ImageDraw.Draw(ov)
+    def T(*v): return [x * 2 for x in v]
+    for _ in range(int(110 * wear)):
+        x, y, a = rng.randrange(W), rng.randrange(H), rng.uniform(0, 6.28); k = rng.randrange(5)
+        c, sn = math.cos(a), math.sin(a)
+        if k == 0:  # spent casings
+            for i in range(rng.randint(1, 5)):
+                ox, oy = x + rng.randint(-9, 9), y + rng.randint(-9, 9)
+                d.line(T(ox, oy, ox + c * 3, oy + sn * 3), fill=(196, 160, 70, 255), width=3)
+        elif k == 1:  # paper scraps
+            d.polygon(T(x, y, x + 8 * c, y + 8 * sn, x + 8 * c - 6 * sn, y + 8 * sn + 6 * c, x - 6 * sn, y + 6 * c), fill=(150, 146, 132, 210), outline=(40, 38, 34, 255))
+        elif k == 2:  # glass shards
+            for _i in range(7):
+                ox, oy = x + rng.gauss(0, 5), y + rng.gauss(0, 5)
+                d.polygon(T(ox, oy, ox + 2.5, oy + 1, ox + .5, oy + 3), fill=(190, 214, 230, 170))
+        elif k == 3:  # crushed can
+            d.line(T(x, y, x + 7 * c, y + 7 * sn), fill=(20, 20, 22, 255), width=10)
+            d.line(T(x, y, x + 7 * c, y + 7 * sn), fill=rng.choice([(150, 44, 40, 255), (60, 100, 140, 255), (150, 150, 156, 255)]), width=7)
+        else:  # small rubble
+            for _i in range(5):
+                ox, oy, r = x + rng.gauss(0, 6), y + rng.gauss(0, 6), rng.uniform(1, 2.6)
+                g = rng.randint(58, 104); d.ellipse(T(ox - r, oy - r, ox + r, oy + r), fill=(g, g - 4, g - 8, 255), outline=(10, 10, 10, 255))
+    base = Image.alpha_composite(base, ov.resize((W, H), Image.LANCZOS))
+    # puddles: irregular blobs
+    mask = Image.new("L", (W, H), 0); md = ImageDraw.Draw(mask)
+    for _ in range(wet_count):
+        x, y = rng.randrange(60, W - 60), rng.randrange(40, H - 40)
+        for _i in range(16):
+            rx, ry = rng.randint(7, 22), rng.randint(4, 12)
+            ox, oy = x + rng.gauss(0, 15), y + rng.gauss(0, 9)
+            md.ellipse([ox - rx, oy - ry, ox + rx, oy + ry], fill=255)
+    wet = np.asarray(mask.filter(ImageFilter.GaussianBlur(2.5)), np.float32) / 255
+    arr = np.asarray(base, np.float32) / 255
+    alb = arr[..., :3].copy()
+    lum = alb @ np.array([.3, .59, .11], np.float32)
+    gen = np.random.default_rng(seed)
+    grain = blur(gen.random((H, W)).astype(np.float32), .8) - .5
+    height = lum * 3.0 + grain * 2.6
+    height = height * (1 - wet) + .5 * wet
+    n = normals(height, 1.25)
+    rough = .82 - wet * .75 + grain * .25
+    alb *= (1 - .58 * wet)[..., None]
+    out = brdf(alb, n, rough, np.zeros((H, W), np.float32), 0)
+    # the night sky mirrored in the water
+    yy, xx = np.mgrid[0:H, 0:W]
+    ripple = blur(gen.random((H, W)).astype(np.float32), 5) * 2 - 1
+    out += wet[..., None] * (np.array([.022, .038, .075]) + np.clip(ripple * 4 + .2, 0, 1)[..., None] * np.array([.014, .024, .042]))
+    edge = np.clip(wet * (1 - wet) * 4, 0, 1)
+    out += edge[..., None] * np.array([.045, .06, .09])
+    out *= .88
+    WET.append(Image.fromarray((wet * 255).astype(np.uint8), "L").resize((W // 2, H // 2), Image.BILINEAR))
+    res = np.dstack([np.clip(out, 0, 1), np.ones((H, W))])
+    return Image.fromarray((res * 255 + .5).astype(np.uint8), "RGBA")
+
 def background():
     rng = random.Random(7)
     W, H = 400, 920
@@ -101,10 +198,20 @@ def background():
         d.rounded_rectangle(P(12, 28, 46, 74), radius=8 * S, fill=(18, 22, 28, 255), outline=(5, 5, 6, 255), width=S)
         d.rounded_rectangle(P(14, 40, 44, 66), radius=5 * S, fill=tuple(int(c * .85) for c in col[:3]) + (255,))
         for x, y in ((3, 18), (49, 18), (3, 70), (49, 70)): d.rounded_rectangle(P(x, y, x + 6, y + 18), radius=2 * S, fill=(10, 10, 10, 255))
+        gap = (8, 8, 10, 230)
+        for y in (26, 76): d.line(P(11, y, 47, y), fill=gap, width=S)
+        for x in (9, 49): d.line(P(x, 34, x, 70), fill=gap, width=S)
+        d.line(P(29, 9, 29, 24), fill=gap, width=S)
+        for x in (10, 40): d.rounded_rectangle(P(x, 8, x + 8, 13), radius=S * 2, fill=(214, 214, 190, 255), outline=gap, width=S)
+        for x in (11, 39): d.rectangle(P(x, 92, x + 8, 95), fill=(170, 30, 26, 255), outline=gap, width=S)
+        for x in (1, 51): d.rounded_rectangle(P(x, 32, x + 6, 36), radius=S, fill=col, outline=gap, width=S)
+        for x in (15, 40): d.line(P(x, 50, x + 3, 50), fill=(200, 204, 210, 255), width=S)
         for _ in range(5):
             x, y = rng.randint(14, 40), rng.randint(30, 60)
             d.line(P(x, y, x + rng.randint(-12, 12), y + rng.randint(-12, 12)), fill=(150, 170, 190, 150), width=S)
+        material(.34, .25, .9)
         im = shade(im, 90)
+        material(.7)
         im = speckle(im, rng, 110, [(90, 45, 20, 150), (20, 14, 10, 170), (60, 30, 14, 130)])
         return down(im)
     for x, y, a, col in ((-12, 120, 14, (104, 40, 34, 255)), (354, 290, -21, (44, 58, 74, 255)), (-8, 430, -8, (66, 70, 46, 255)), (356, 620, 9, (96, 92, 88, 255)), (-16, 720, 24, (40, 46, 56, 255))):
@@ -153,6 +260,7 @@ def gas_station():
     cracks(d, rng, 30); blotches(d, rng, (4, 4, 6), 24); blotches(d, rng, (70, 6, 8), 9)
     base = Image.alpha_composite(base, ov)
     def pump():
+        material(.3, .3, .7)
         im, d = canvas(40, 62)
         d.rounded_rectangle(P(3, 3, 37, 59), radius=6 * S, fill=(150, 36, 30, 255), outline=(8, 8, 8, 255), width=2 * S)
         d.rectangle(P(9, 10, 31, 26), fill=(40, 70, 66, 255), outline=(8, 8, 8, 255), width=S)
@@ -182,6 +290,7 @@ def cemetery():
     blotches(d, rng, (40, 26, 14), 22, 50); blotches(d, rng, (70, 6, 8), 7)
     base = Image.alpha_composite(base, ov)
     def stone(kind):
+        material(.85)
         im, d = canvas(36, 52)
         d.ellipse(P(2, 30, 34, 50), fill=(46, 34, 22, 255))
         col = (118, 122, 126, 255)
@@ -213,11 +322,17 @@ def bridge():
         for y in range(0, 920, 46): d.rectangle([x - 3, y, x + 9, y + 9], fill=(130, 56, 34, 255), outline=(10, 8, 8, 255))
     return Image.alpha_composite(base, ov)
 
-add("SPR_BG", background(), 0, 0)
-for make in (gas_station, cemetery, bridge): add(None, make(), 0, 0)
+add("SPR_BG", surface(background(), 1, 13), 0, 0)
+for i, (make, wet, wear) in enumerate(((gas_station, 10, 1.0), (cemetery, 7, .45), (bridge, 15, .8))):
+    add(None, surface(make(), i + 2, wet, wear), 0, 0)
+ids.append(("SPR_WET", len(sprites)))
+for m in WET:
+    im = Image.new("RGBA", m.size, (0, 0, 0, 0)); im.putalpha(m); add(None, im, 0, 0)
 
 # ---------------------------------------------------------------- barricade
 def barricade(damage):
+    material(0.6, 0.3, 0)
+    rg = random.Random(400 + damage)
     rng = random.Random(11 + damage)
     im, d = canvas(400, 62)
     for i in range(12):
@@ -236,6 +351,15 @@ def barricade(damage):
     for x in range(0, 400, 16):
         d.line(P(x, 16 + 4 * math.sin(x), x + 16, 16 + 4 * math.sin(x + 16)), fill=(135, 138, 146, 255), width=S)
         d.line(P(x + 6, 11, x + 10, 21), fill=(160, 163, 170, 255), width=S)
+    for x in range(int(12 * S), im.width - 12 * S, int(17 * S)):
+        for y in range(2 * S, im.height, int(9 * S)):
+            if im.getpixel((x, y))[3] > 220 and rg.random() < .55:
+                d.ellipse([x - 1.5 * S, y - 1.5 * S, x + 1.5 * S, y + 1.5 * S], fill=(176, 180, 190, 255), outline=(14, 12, 12, 255), width=S // 2)
+    for _ in range(90):
+        x, y = rg.randrange(im.width), rg.randrange(im.height)
+        if im.getpixel((x, y))[3] > 220:
+            x2, y2 = x + rg.randint(-9, 9) * S, y + rg.randint(-3, 3) * S
+            if 0 <= x2 < im.width and 0 <= y2 < im.height and im.getpixel((x2, y2))[3] > 220: d.line([x, y, x2, y2], fill=(188, 180, 160, 130), width=S // 2)
     im = shade(im, 80)
     im = speckle(im, rng, 90 + damage * 170, [(10, 8, 6, 150), (96, 10, 12, 160)], .6, 2.0)
     return down(im)
@@ -244,6 +368,7 @@ for k in range(3): add("SPR_WALL" if k == 0 else None, barricade(k), 0, 31)
 
 # ---------------------------------------------------------------- zombies (facing down)
 def zombie(kind, frame, seed):
+    material(0.6, 0, 0.12)
     rng = random.Random(seed)
     size = {0: 70, 1: 64, 2: 96, 3: 74, 4: 78, 5: 178, 6: 76, 7: 72, 8: 90, 9: 44, 10: 180, 11: 190}[kind]
     skin = {0: (146, 178, 118), 1: (192, 170, 132), 2: (136, 152, 130), 3: (150, 196, 88), 4: (210, 150, 110), 5: (164, 116, 120), 6: (138, 164, 124), 7: (206, 196, 210), 8: (180, 126, 168), 9: (190, 140, 176), 10: (132, 168, 80), 11: (120, 128, 140)}[kind] + (255,)
@@ -317,6 +442,7 @@ def zombie(kind, frame, seed):
     return down(im)
 
 def corpse(kind):
+    material(0.45, 0, 0.3)
     rng = random.Random(900 + kind)
     z = zombie(kind, 1, 40 + kind).rotate(rng.choice([-1, 1]) * 35, resample=Image.BICUBIC)
     w = z.width + 30
@@ -336,6 +462,7 @@ for kind in range(12):
 
 # ---------------------------------------------------------------- people with guns (facing up)
 def gunner(weapon, jacket, cap, skin=(208, 160, 120, 255)):
+    material(0.55, 0.2, 0)
     im, d = canvas(96, 96)
     c = 48
     gun = (34, 36, 42, 255); metal = (112, 118, 130, 255); wood = (118, 74, 40, 255)
@@ -390,12 +517,14 @@ ids.append(("SPR_MERC", len(sprites)))
 for a in angles(gunner(2, (72, 84, 52, 255), (58, 66, 40, 255))): add(None, a)
 
 def turret_base():
+    material(0.4, 0.75, 0)
     im, d = canvas(64, 64)
     for a in (30, 150, 270): limb(d, [(32, 32), (32 + 27 * math.cos(math.radians(a)), 32 - 27 * math.sin(math.radians(a)))], (78, 82, 90, 255), 6)
     ell(d, 32, 32, 17, 17, (96, 92, 60, 255), w=2)
     for i in range(8): ell(d, 32 + 13 * math.cos(i * math.pi / 4), 32 + 13 * math.sin(i * math.pi / 4), 1.6, 1.6, (160, 160, 150, 255), w=.5)
     return down(shade(im))
 def turret_head():
+    material(0.32, 0.85, 0)
     im, d = canvas(72, 72)
     for x in (-5, 5): d.rounded_rectangle(P(36 + x - 2.2, 6, 36 + x + 2.2, 34), radius=S, fill=(130, 136, 148, 255), outline=(8, 8, 10, 255), width=S); d.rectangle(P(36 + x - 3, 4, 36 + x + 3, 10), fill=(40, 42, 48, 255))
     d.rounded_rectangle(P(24, 28, 48, 50), radius=7 * S, fill=(150, 112, 34, 255), outline=(10, 8, 4, 255), width=2 * S)
@@ -407,6 +536,7 @@ for a in angles(turret_head()): add(None, a)
 
 # ---------------------------------------------------------------- props and effects
 def barrel():
+    material(0.45, 0.7, 0)
     im, d = canvas(36, 36)
     ell(d, 18, 18, 15, 15, (104, 46, 30, 255), w=2); ell(d, 18, 18, 11, 11, (28, 14, 8, 255), w=1.5)
     return down(shade(speckle(im, random.Random(3), 30, [(40, 20, 10, 200)])))
@@ -434,6 +564,7 @@ for i in range(4):
     add(None, down(im))
 
 def coin():
+    material(0.25, 0.9, 0)
     im, d = canvas(16, 16); ell(d, 8, 8, 7, 7, (232, 178, 40, 255), outline=(90, 56, 0, 255)); ell(d, 8, 8, 4, 4, (255, 216, 92, 255), outline=(160, 110, 10, 255), w=.8); return down(im)
 add("SPR_COIN", coin())
 
@@ -443,6 +574,7 @@ def heart():
     return down(im)
 add("SPR_HEART", heart())
 
+material(.3, .85)
 ids.append(("SPR_ICON", len(sprites)))
 icons = []
 for w in range(8):
@@ -476,12 +608,14 @@ for im in icons: add(None, im.resize((44, 18), Image.LANCZOS))
 
 # ---------------------------------------------------------------- red barrel, supply crate, abilities, perks
 def red_barrel():
+    material(0.32, 0.5, 0.6)
     im, d = canvas(40, 40)
     ell(d, 20, 20, 17, 17, (190, 38, 30, 255), w=2); ell(d, 20, 20, 12, 12, (210, 58, 44, 255), w=1.2)
     d.polygon(P(20, 10, 29, 27, 11, 27), fill=(245, 200, 40, 255), outline=(30, 20, 0, 255)); d.line(P(20, 15, 20, 21), fill=(20, 10, 0, 255), width=2 * S); ell(d, 20, 24.5, 1.3, 1.3, (20, 10, 0, 255), outline=None)
     return down(shade(im))
 add("SPR_REDBARREL", red_barrel())
 def crate():
+    material(0.75, 0, 0)
     im, d = canvas(44, 44)
     d.rounded_rectangle(P(4, 4, 40, 40), radius=4 * S, fill=(156, 110, 52, 255), outline=(30, 18, 6, 255), width=2 * S)
     d.line(P(7, 7, 37, 37), fill=(96, 64, 28, 255), width=4 * S); d.line(P(37, 7, 7, 37), fill=(96, 64, 28, 255), width=4 * S)
@@ -490,6 +624,7 @@ def crate():
     return down(shade(im))
 add("SPR_CRATE", crate())
 def chute():
+    material(0.8, 0, 0)
     im, d = canvas(72, 56)
     d.pieslice(P(4, 2, 68, 60), 180, 360, fill=(214, 208, 190, 255), outline=(40, 36, 30, 255), width=2 * S)
     d.pieslice(P(24, 2, 48, 60), 180, 360, fill=(200, 70, 50, 255))
@@ -497,6 +632,7 @@ def chute():
     return down(im)
 add("SPR_CHUTE", chute(), 36, 56)
 
+material(.35, .4, .3)
 ids.append(("SPR_ABILITY", len(sprites)))
 for a in range(3):
     im, d = canvas(36, 36)
@@ -512,6 +648,7 @@ for a in range(3):
 
 ids.append(("SPR_PERK", len(sprites)))
 def perk(i):
+    material(0.35, 0.3, 0.4)
     im, d = canvas(64, 64)
     W3 = (240, 240, 245, 255)
     if i == 0:
@@ -538,6 +675,60 @@ def perk(i):
         ell(d, 30, 38, 19, 19, (58, 60, 70, 255), w=3); d.rectangle(P(38, 14, 48, 26), fill=(130, 136, 150, 255)); line(d, [(45, 16), (52, 6)], (200, 160, 90, 255), 3); ell(d, 53, 6, 5, 5, (255, 190, 40, 255), outline=None)
     return down(shade(im, 60))
 for i in range(9): add(None, perk(i))
+
+# ---------------------------------------------------------------- gore
+def gib(kind, rng):
+    im, d = canvas(30, 30)
+    skin, flesh, bone = (128, 150, 104, 255), (150, 18, 24, 255), (222, 214, 190, 255)
+    if kind == 0:  # head
+        ell(d, 15, 16, 8, 8.5, skin); ell(d, 12, 14, 2, 2, (20, 0, 0, 255), outline=None); ell(d, 18, 14, 2, 2, (20, 0, 0, 255), outline=None)
+        ell(d, 15, 24, 6, 3, flesh); line(d, [(15, 24), (17, 28)], flesh, 2)
+    elif kind == 1:  # arm
+        limb(d, [(7, 20), (14, 13), (23, 14)], skin, 4.5); ell(d, 7, 20, 3, 3, flesh); ell(d, 7, 20, 1.2, 1.2, bone, outline=None)
+        for dx, dy in ((3, -3), (4, 0), (3, 3)): line(d, [(23, 14), (23 + dx, 14 + dy)], skin, 1.6)
+    elif kind == 2:  # leg
+        limb(d, [(8, 8), (16, 16), (20, 24)], (54, 60, 82, 255), 5.5); ell(d, 8, 8, 3.6, 3.6, flesh); line(d, [(8, 8), (5, 5)], bone, 2.4); ell(d, 21, 25, 3.6, 2.6, (30, 24, 20, 255))
+    elif kind == 3:  # rib cage
+        ell(d, 15, 15, 9, 10, flesh)
+        for y in (9, 13, 17, 21): d.arc(P(7, y - 3, 23, y + 4), 10, 170, fill=bone, width=int(1.6 * S))
+        line(d, [(15, 6), (15, 23)], bone, 2)
+    elif kind == 4:  # guts
+        pts = [(15 + math.cos(i * 1.9) * (3 + i * .7), 15 + math.sin(i * 1.9) * (3 + i * .55)) for i in range(11)]
+        line(d, pts, (60, 4, 8, 255), 5.4); line(d, pts, (184, 78, 84, 255), 3.4)
+    else:  # lump of meat
+        d.polygon(P(*[v for i in range(8) for v in (15 + math.cos(i * .785) * rng.uniform(4, 9), 15 + math.sin(i * .785) * rng.uniform(4, 9))]), fill=flesh, outline=(30, 0, 0, 255))
+        ell(d, 14, 14, 2.4, 1.8, bone, outline=None)
+    im = speckle(im, rng, 14, [(110, 4, 8, 255), (70, 0, 4, 230)], .5, 1.8)
+    material(.28, 0, .5); im = shade(im, 80); material(.7)
+    return down(im)
+ids.append(("SPR_GIB", len(sprites)))
+for k in range(6):
+    g = gib(k, random.Random(60 + k))
+    for r in range(4): add(None, g.rotate(r * 90 + k * 13, resample=Image.BICUBIC))
+
+def pool(seed, spread):
+    """Glossy blood: a lumpy blob with thrown drops, lit as a wet liquid."""
+    rng = random.Random(seed)
+    W = 92
+    m = Image.new("L", (W * S, W * S), 0); d = ImageDraw.Draw(m)
+    c = W / 2
+    for _ in range(14):
+        r = rng.uniform(5, 13); x, y = c + rng.gauss(0, 8), c + rng.gauss(0, 6)
+        d.ellipse(P(x - r, y - r, x + r, y + r), fill=255)
+    for _ in range(int(46 * spread)):
+        a = rng.uniform(0, 6.28); dist = rng.uniform(14, 44 * spread); r = max(.5, 3.6 - dist * .075 + rng.uniform(-.6, 1.2))
+        x, y = c + math.cos(a) * dist, c + math.sin(a) * dist
+        d.ellipse(P(x - r, y - r, x + r, y + r), fill=235)
+        if rng.random() < .4: d.line(P(x, y, c + math.cos(a) * dist * .6, c + math.sin(a) * dist * .6), fill=190, width=S)
+    a = np.asarray(m, np.float32) / 255
+    n = normals(blur(a, S * 2.0) * 5, S * 1.3)
+    alb = np.zeros((W * S, W * S, 3), np.float32) + np.array([.34, .012, .02])
+    alb *= (1 - .35 * blur(a, S * 5))[..., None]
+    out = brdf(alb, n, np.full(a.shape, .14), np.zeros(a.shape, np.float32), .55)
+    res = np.dstack([np.clip(out, 0, 1), a * .93])
+    return down(Image.fromarray((res * 255).astype(np.uint8), "RGBA"))
+ids.append(("SPR_POOL", len(sprites)))
+for i in range(4): add(None, pool(90 + i, .65 + i * .12))
 
 # ---------------------------------------------------------------- lettering
 def font_file(*names):
