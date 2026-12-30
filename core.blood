@@ -163,6 +163,8 @@ pub struct Game {
     pub earned: u64
     pub clear_ground: bool
     pub dirty: bool
+    /// "New game" was tapped once and waits for a second tap before wiping progress.
+    pub confirm: bool
 }
 
 pub fn Game.new(move save: zombie.Save) -> zombie.Game {
@@ -172,7 +174,7 @@ pub fn Game.new(move save: zombie.Save) -> zombie.Game {
         to_spawn: 0, spawn_in: 0, boss_pending: false,
         aim_x: 200.0, aim_y: 300.0, aiming: false, angle: 0.0, ammo: 12, reload: 0, cooldown: 0, flash: 0,
         merc_cool: [0u32, 0], merc_angle: [0.0f32, 0.0], turret_cool: [0u32, 0], turret_angle: [0.0f32, 0.0],
-        shake: 0.0, hurt: 0, banner: 0, earned: 0, clear_ground: true, dirty: false,
+        shake: 0.0, hurt: 0, banner: 0, earned: 0, clear_ground: true, dirty: false, confirm: false,
     }
 }
 
@@ -285,6 +287,8 @@ priv fn Game.reset_field(mut g: zombie.Game) {
 
 pub fn Game.start_wave(mut g: zombie.Game) {
     g.reset_field()
+    // A save from a lost wave must not start with a fallen barricade.
+    if g.save.wall_hp <= 0 { g.save.wall_hp = g.max_wall() }
     g.screen = zombie.S_PLAY
     g.to_spawn = wave_size(g.save.wave)
     g.spawn_in = 30
@@ -296,6 +300,11 @@ pub fn Game.start_wave(mut g: zombie.Game) {
 }
 
 pub fn Game.action(mut g: zombie.Game, act: u32, arg: u64) {
+    if act == zombie.A_NEW && g.save.started && !g.confirm {
+        g.confirm = true
+        return
+    }
+    g.confirm = false
     if act == zombie.A_NEW {
         let muted = g.save.muted
         g.save = zombie.Save.new()

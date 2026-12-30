@@ -293,7 +293,7 @@ priv fn Stage.menu(mut s: zombie.Stage, g: zombie.Game) {
     let y = mid - 40
     if g.save.started {
         s.big_button(y, "WEITERSPIELEN", zombie.rgb(58, 128, 58), zombie.A_CONTINUE)
-        s.big_button(y + 74, "NEUES SPIEL", zombie.rgb(150, 44, 40), zombie.A_NEW)
+        s.big_button(y + 74, if g.confirm { "WIRKLICH LÖSCHEN?" } else { "NEUES SPIEL" }, zombie.rgb(150, 44, 40), zombie.A_NEW)
     } else {
         s.big_button(y, "SPIEL STARTEN", zombie.rgb(58, 128, 58), zombie.A_NEW)
     }
