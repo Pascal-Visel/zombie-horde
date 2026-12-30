@@ -1,21 +1,30 @@
 # Zombie Horde
 
-A small incremental shooter for Android, written in Blood 0.0.26. The soldier shoots on his own;
-you spend coins on damage, fire rate, multishot and base health. A boss comes every 5th wave.
+Ein Android-Spiel, geschrieben in [Blood](https://github.com/anomalyco/blood): Halte die Barrikade,
+ziele mit dem Finger, kaufe zwischen den Wellen Waffen, Söldner und Geschütztürme.
 
-## Get the APK
+## Spielen
 
-Every push runs "Build APK" (Actions tab). When it succeeds, open **Releases** on your phone,
-download `zombie-horde.apk` and install it (Android asks you to allow installing from that source).
+Die neueste APK liegt unter **Releases**. Finger halten und ziehen zum Zielen; unten die Waffe wechseln.
+Jede fünfte Welle kommt der Schlächter.
 
-Phone requirements: Android 9 or newer, 64-bit ARM, Vulkan.
+## Aufbau
 
-## Known limits
+| Datei | Inhalt |
+|---|---|
+| `core.blood` | Spielregeln: Wellen, Zombies, Waffen, Helfer, Shop |
+| `pak.blood` | Software-Renderer: Sprites, Licht, Leuchteffekte, Text |
+| `view.blood` | Spielfeld, HUD, Menüs, Touch |
+| `main.blood` | Android-Anbindung |
+| `native/zombie_native.c` | Assets, Speicherstand, Soundeffekte (im Code erzeugt) |
+| `tools/make_assets.py` | zeichnet alle Grafiken nach `assets/game.pak` |
 
-- The APK build has not been run yet, and the game has not been seen on a phone.
-- Progress is lost when the app is fully closed.
-- Each build is signed with a new debug key: uninstall the old version before installing a new one.
+Tests: `core_tests.blood` (`blood test`, ohne die C-Teile des Android-Pakets).
 
-## Tweaking
+## Signaturschlüssel
 
-Game rules and balance are in `core.blood`, drawing and the shop in `view.blood`.
+CI erzeugt beim ersten Lauf einen Schlüssel und hält ihn im Actions-Cache, damit sich Updates über
+die alte Version installieren lassen. GitHub löscht Caches nach 7 Tagen ohne Nutzung; dann muss die
+App einmal deinstalliert werden (der Spielstand geht dabei verloren).
+
+Die Schrift in den Grafiken ist Poppins (SIL Open Font License).

@@ -1,50 +1,53 @@
 namespace zombie
 
-test "buying needs enough coins" {
-    let g = zombie.Game.new()
-    g.buy(.BuyDamage)
-    assert g.damage_lv == 0
-    g.coins = 8
-    g.buy(.BuyDamage)
-    assert g.damage_lv == 1 && g.coins == 0 && g.damage() == 2
-}
-
-test "multishot stops at its maximum" {
-    let g = zombie.Game.new()
-    g.coins = 1_000_000
-    for _i in 0..10u64 { g.buy(.BuyMulti) }
-    assert g.multi_lv == 4 && g.cost(.BuyMulti) is .None
-}
-
-test "the soldier kills zombies and earns coins" {
-    let g = zombie.Game.new()
-    for _i in 0..900u64 { g.step() }
-    assert g.total_kills > 0 && g.coins > 0
-}
-
-test "a fallen base drops waves and keeps upgrades" {
-    let g = zombie.Game.new()
-    g.wave = 30
-    g.damage_lv = 2
-    for _i in 0..900u64 { g.step() }
-    assert g.wave < 30 && g.damage_lv == 2 && g.hp > 0
-}
-
-fn play(mut g: zombie.Game, seconds: u64) {
-    for i in 0..seconds * 30 {
+priv fn bot(mut g: zombie.Game, ticks: u64) {
+    for _t in 0..ticks {
+        if g.screen != zombie.S_PLAY { break }
         g.step()
-        if i % 30 == 0 {
-            g.buy(.BuyMulti)
-            g.buy(.BuyFire)
-            g.buy(.BuyDamage)
-            g.buy(.BuyBase)
-        }
+        let best: f32 = -100.0
+        for z in g.zeds { if z.y > best && z.y > 0.0 { best = z.y; g.aim_x = z.x; g.aim_y = z.y } }
+        g.aiming = best > -100.0
+        g.stamps = []
+        g.sfx = []
     }
 }
 
-test "ten minutes of play makes progress" {
-    let g = zombie.Game.new()
-    play(mut g, 600)
-    assert g.wave > 8
-    assert g.zombies.len() <= 20
+test "the first wave can be won and pays out" {
+    let g = zombie.Game.new(zombie.Save.new())
+    g.action(zombie.A_NEW, 0)
+    bot(mut g, 3600)
+    assert g.screen == zombie.S_SHOP
+    assert g.save.wave == 2
+    assert g.save.coins > 0
+}
+
+test "without shooting the barricade falls" {
+    let g = zombie.Game.new(zombie.Save.new())
+    g.action(zombie.A_NEW, 0)
+    for _t in 0..5000u64 { g.step() }
+    assert g.screen == zombie.S_OVER
+    g.action(zombie.A_RETRY, 0)
+    assert g.screen == zombie.S_PLAY
+    assert g.save.wall_hp == g.max_wall()
+}
+
+test "buying needs coins and unlocks the weapon" {
+    let g = zombie.Game.new(zombie.Save.new())
+    g.action(zombie.A_WEAPON, 1)
+    assert g.save.weapon_lv[1] == 0
+    g.save.coins = 1000
+    g.action(zombie.A_WEAPON, 1)
+    assert g.save.weapon_lv[1] == 1
+    assert g.save.weapon == 1
+    assert g.save.coins == 650
+}
+
+test "progress survives a round trip through the save file" {
+    let save = zombie.Save.new()
+    save.coins = 4321
+    save.turret[1] = 3
+    let text = std.json.encode(save)
+    let .Ok(back) = try std.json.decode<zombie.Save>(text) else { assert false; return }
+    assert back.coins == 4321
+    assert back.turret[1] == 3
 }

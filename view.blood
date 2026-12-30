@@ -1,123 +1,439 @@
 namespace zombie
 
-const TOP_PAD: f32 = 36.0
-const HUD_H: f32 = 56.0
-const SHOP_H: f32 = 168.0
+// Turns the game state into one picture, and touches back into game actions.
 
-fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
-
-fn line(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
-    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND })
+@derive(Copy)
+pub struct Button {
+    pub x: i64
+    pub y: i64
+    pub w: i64
+    pub h: i64
+    pub act: u32
+    pub arg: u64
 }
 
-/// A filled circle: a very short round-capped stroke.
-fn dot(mut c: ui.canvas.Ctx, x: f32, y: f32, d: f32, ink: ui.Color) { line(mut c, x, y, x + 0.01, y, d, ink) }
+/// Everything the renderer keeps between frames.
+pub struct Stage {
+    pub art: zombie.Art
+    pub frame: zombie.Canvas
+    pub ground: zombie.Canvas
+    pub buttons: Vec<zombie.Button>
+}
 
-fn draw_zombie(mut c: ui.canvas.Ctx, z: zombie.Zombie, x: f32, y: f32, tick: u64) {
-    let s: f32 = if z.boss { 2.0 } else { 1.0 }
-    let sway: f32 = if (tick + z.phase) % 16 < 8 { -2.0 } else { 2.0 }
-    let ink = rgb(30, 36, 28)
-    let skin = if z.hit > 0 { rgb(255, 255, 255) } else if z.boss { rgb(170, 110, 190) } else { rgb(132, 196, 92) }
-    line(mut c, x, y + 2.0 * s, x, y + 14.0 * s, 17.0 * s, ink)
-    line(mut c, x, y + 2.0 * s, x, y + 14.0 * s, 12.0 * s, rgb(92, 112, 150))
-    line(mut c, x - 9.0 * s, y + 4.0 * s, x - 11.0 * s + sway, y + 17.0 * s, 5.0 * s, skin)
-    line(mut c, x + 9.0 * s, y + 4.0 * s, x + 11.0 * s + sway, y + 17.0 * s, 5.0 * s, skin)
-    dot(mut c, x + sway, y - 8.0 * s, 23.0 * s, ink)
-    dot(mut c, x + sway, y - 8.0 * s, 18.0 * s, skin)
-    dot(mut c, x + sway - 4.0 * s, y - 10.0 * s, 6.0 * s, rgb(255, 240, 120))
-    dot(mut c, x + sway + 4.0 * s, y - 9.0 * s, 4.0 * s, rgb(255, 240, 120))
-    line(mut c, x + sway - 4.0 * s, y - 2.0 * s, x + sway + 4.0 * s, y - 3.0 * s, 2.0 * s, ink)
-    if z.hp < z.max_hp {
-        let w = 22.0 * s
-        let left = x - w / 2.0
-        line(mut c, left, y - 23.0 * s, left + w, y - 23.0 * s, 4.0, ink)
-        line(mut c, left, y - 23.0 * s, left + w * (z.hp.to_f32() / z.max_hp.to_f32()), y - 23.0 * s, 3.0, rgb(230, 70, 70))
+pub fn Stage.new(move art: zombie.Art, h: i64) -> zombie.Stage {
+    zombie.Stage { art: move art, frame: zombie.Canvas.new(400, h), ground: zombie.Canvas.new(400, h), buttons: [] }
+}
+
+/// Screen height in world units for a window of `vw` x `vh`.
+pub fn world_height(vw: f32, vh: f32) -> i64 {
+    if vw <= 0.0 { return 860 }
+    std.num.min<i64>(920, std.num.max<i64>(640, (400.0 * vh / vw).to_i64()))
+}
+
+/// Redraws the clean street, dropping all corpses and blood.
+priv fn Stage.pave(mut s: zombie.Stage) {
+    let dark = zombie.rgb(0, 0, 0)
+    s.ground.rect(0, 0, 400, s.ground.h, dark, 255, 0)
+    s.ground.sprite(s.art, zombie.SPR_BG, 0.0, (s.ground.h - 920).to_f32(), zombie.WHITE, 255, 0)
+}
+
+priv fn Stage.button(mut s: zombie.Stage, x: i64, y: i64, w: i64, h: i64, col: zombie.Color, act: u32, arg: u64) {
+    s.frame.rect(x, y + 4, w, h, zombie.rgb(0, 0, 0), 120, 14)
+    s.frame.rect(x, y, w, h, zombie.rgb(col.r * 3 / 2 % 256, col.g * 3 / 2 % 256, col.b * 3 / 2 % 256), 255, 14)
+    s.frame.rect(x + 2, y + 2, w - 4, h - 4, col, 255, 12)
+    s.buttons.push(zombie.Button { x, y, w, h, act, arg })
+}
+
+priv fn Stage.label(mut s: zombie.Stage, font: u64, x: i64, y: i64, text: str, col: zombie.Color, align: u32) {
+    s.frame.text(s.art, font, x, y, text, col, align)
+}
+
+priv fn Stage.big_button(mut s: zombie.Stage, y: i64, text: str, col: zombie.Color, act: u32) {
+    s.button(70, y, 260, 58, col, act, 0)
+    s.label(zombie.SPR_FONT_M, 200, y + 29, text, zombie.WHITE, 1)
+}
+
+/// 0..16: which of the pre-rotated poses matches an aim angle.
+priv fn pose(angle: f32) -> u64 {
+    let step = std.f32.round(angle / 0.174533) + 8.0
+    std.f32.clamp(step, 0.0, 16.0).to_u64()
+}
+
+priv fn Stage.world(mut s: zombie.Stage, g: zombie.Game) {
+    let shake_x = if g.shake > 0.0 { std.f32.sin(g.tick.to_f32() * 2.9) * g.shake } else { 0.0 }
+    let shake_y = if g.shake > 0.0 { std.f32.cos(g.tick.to_f32() * 3.7) * g.shake } else { 0.0 }
+    // The street, then the living on top of it.
+    let n = s.ground.px.len()
+    for i in 0..n { s.frame.px[i] = s.ground.px[i] }
+    let wall = g.wall_y()
+    let barrel_y = [wall - 110.0, wall - 330.0]
+    let barrel_x = [56.0f32, 344.0]
+    for i in 0..2u64 { s.frame.draw(s.art, zombie.SPR_BARREL, barrel_x[i] + shake_x, barrel_y[i] + shake_y) }
+
+    // Back to front.
+    let order: Vec<u64> = []
+    for i in 0..g.zeds.len() { order.push(i) }
+    for i in 1..order.len() {
+        let j = i
+        while j > 0 && g.zeds[order[j - 1]].y > g.zeds[order[j]].y {
+            let t = order[j]
+            order[j] = order[j - 1]
+            order[j - 1] = t
+            j -= 1
+        }
+    }
+    for i in order {
+        let z = g.zeds[i]
+        let frame = ((z.anim / (if z.kind == zombie.Z_RUNNER { 2u32 } else { 4u32 })) % 4).to_u64()
+        let id = zombie.SPR_ZOMBIE + z.kind.to_u64() * 5 + frame
+        let shadow = zombie.zed_radius(z.kind)
+        s.frame.rect((z.x + shake_x - shadow).to_i64(), (z.y + shake_y - shadow * 0.2).to_i64(), (shadow * 2.0).to_i64(), shadow.to_i64(), zombie.rgb(0, 0, 0), 90, (shadow * 0.5).to_i64())
+        s.frame.sprite(s.art, id, z.x + shake_x, z.y + shake_y, zombie.WHITE, 255, if z.hit > 1 { 190 } else { 0 })
+    }
+
+    let state = if g.save.wall_hp * 3 > g.max_wall() * 2 { 0u64 } else if g.save.wall_hp * 3 > g.max_wall() { 1 } else { 2 }
+    s.frame.draw(s.art, zombie.SPR_WALL + state, shake_x, wall + 22.0 + shake_y)
+
+    for i in 0..2u64 {
+        if g.save.turret[i] > 0 {
+            let x = zombie.Game.turret_x(i)
+            let y = g.hero_y() - 22.0
+            s.frame.draw(s.art, zombie.SPR_TURRET_BASE, x, y)
+            s.frame.draw(s.art, zombie.SPR_TURRET + pose(g.turret_angle[i]), x, y)
+        }
+        if g.save.merc[i] > 0 {
+            s.frame.draw(s.art, zombie.SPR_MERC + pose(g.merc_angle[i]), zombie.Game.merc_x(i), g.hero_y())
+        }
+    }
+    let kick = if g.flash > 1 { 3.0f32 } else { 0.0 }
+    let hero = zombie.SPR_HERO + g.save.weapon * 17 + pose(g.angle)
+    s.frame.draw(s.art, hero, 200.0 - std.f32.sin(g.angle) * kick, g.hero_y() + std.f32.cos(g.angle) * kick)
+
+    for p in g.sparks {
+        if !p.glow {
+            let size = std.num.max<i64>(2, p.size.to_i64())
+            s.frame.rect((p.x + shake_x).to_i64(), (p.y + shake_y).to_i64(), size, size, zombie.rgb(p.r, p.g, p.b), 230, 1)
+        }
+    }
+
+    s.lighting(g, shake_x, shake_y)
+    s.effects(g, shake_x, shake_y)
+}
+
+priv fn Stage.lighting(mut s: zombie.Stage, g: zombie.Game, sx: f32, sy: f32) {
+    let wall = g.wall_y()
+    let flick = 1.0 + 0.12 * std.f32.sin(g.tick.to_f32() * 0.9) + 0.07 * std.f32.sin(g.tick.to_f32() * 2.3)
+    let lights: Vec<zombie.Light> = []
+    let hy = g.hero_y()
+    // Base camp floodlight, two burning barrels and the hero's torch.
+    lights.push(zombie.Light { x: 200.0, y: hy, radius: 250.0, r: 0.75, g: 0.68, b: 0.52, dx: 0.0, dy: 0.0, cone: -2.0 })
+    lights.push(zombie.Light { x: 56.0, y: wall - 110.0, radius: 175.0 * flick, r: 1.25, g: 0.62, b: 0.18, dx: 0.0, dy: 0.0, cone: -2.0 })
+    lights.push(zombie.Light { x: 344.0, y: wall - 330.0, radius: 175.0 * (2.0 - flick), r: 1.2, g: 0.58, b: 0.16, dx: 0.0, dy: 0.0, cone: -2.0 })
+    lights.push(zombie.Light { x: 200.0, y: hy - 30.0, radius: 640.0, r: 0.9, g: 0.9, b: 0.8, dx: std.f32.sin(g.angle), dy: -std.f32.cos(g.angle), cone: 0.9 })
+    if g.flash > 0 {
+        let k = g.flash.to_f32() / 3.0
+        lights.push(zombie.Light { x: 200.0 + std.f32.sin(g.angle) * 46.0, y: hy - std.f32.cos(g.angle) * 46.0, radius: 230.0, r: 1.0 * k, g: 0.75 * k, b: 0.35 * k, dx: 0.0, dy: 0.0, cone: -2.0 })
+    }
+    for b in g.blasts {
+        let k = 1.0 - b.age.to_f32() / 12.0
+        lights.push(zombie.Light { x: b.x + sx, y: b.y + sy, radius: b.r * 3.0, r: 1.5 * k, g: 0.9 * k, b: 0.4 * k, dx: 0.0, dy: 0.0, cone: -2.0 })
+    }
+    for z in g.zeds {
+        if z.kind == zombie.Z_BOSS {
+            lights.push(zombie.Light { x: z.x + sx, y: z.y + sy, radius: 130.0, r: 0.9, g: 0.08, b: 0.05, dx: 0.0, dy: 0.0, cone: -2.0 })
+        }
+    }
+    s.frame.light(lights, 0.54, 0.60, 0.84)
+}
+
+/// Everything that shines by itself, drawn after the darkness.
+priv fn Stage.effects(mut s: zombie.Stage, g: zombie.Game, sx: f32, sy: f32) {
+    let wall = g.wall_y()
+    let barrel_x = [56.0f32, 344.0]
+    let barrel_y = [wall - 110.0, wall - 330.0]
+    for i in 0..2u64 {
+        let f = ((g.tick / 3 + i * 2) % 4)
+        s.frame.draw(s.art, zombie.SPR_FIRE + f, barrel_x[i] + sx, barrel_y[i] + sy + 4.0)
+        s.frame.glow(barrel_x[i] + sx, barrel_y[i] + sy - 6.0, 38.0, zombie.rgb(90, 40, 6))
+    }
+    // Glowing eyes in the dark.
+    for z in g.zeds {
+        let k = zombie.zed_radius(z.kind) / 16.0
+        if z.kind == zombie.Z_BRUTE { k = 1.45 } else if z.kind == zombie.Z_BOSS { k = 3.2 }
+        let col = if z.kind == zombie.Z_SPITTER { zombie.rgb(110, 255, 40) } else if z.kind == zombie.Z_BOSS { zombie.rgb(255, 30, 20) } else { zombie.rgb(255, 170, 30) }
+        for side in [-1.0f32, 1.0] {
+            s.frame.glow(z.x + sx + side * 3.4 * k, z.y + sy + 5.0 * k, 2.2 * k + 0.6, col)
+        }
+    }
+    for b in g.bullets {
+        if b.rocket {
+            s.frame.streak(b.x - b.vx * 1.6 + sx, b.y - b.vy * 1.6 + sy, b.x + sx, b.y + sy, 6.0, zombie.rgb(255, 130, 30))
+        } else {
+            s.frame.streak(b.x - b.vx * 0.9 + sx, b.y - b.vy * 0.9 + sy, b.x + sx, b.y + sy, 2.6, zombie.rgb(255, 214, 110))
+        }
+    }
+    for a in g.acids {
+        s.frame.glow(a.x + sx, a.y + sy, 13.0, zombie.rgb(90, 220, 20))
+        s.frame.glow(a.x + sx, a.y + sy, 5.0, zombie.rgb(200, 255, 120))
+    }
+    if g.flash > 0 {
+        let mx = 200.0 + std.f32.sin(g.angle) * 46.0
+        let my = g.hero_y() - std.f32.cos(g.angle) * 46.0
+        let big = if g.save.weapon == 1 || g.save.weapon == 4 { 1.6f32 } else { 1.0 }
+        s.frame.glow(mx, my, 22.0 * big, zombie.rgb(255, 160, 40))
+        s.frame.glow(mx, my, 9.0 * big, zombie.rgb(255, 245, 200))
+        s.frame.streak(mx, my, mx + std.f32.sin(g.angle) * 24.0 * big, my - std.f32.cos(g.angle) * 24.0 * big, 3.5, zombie.rgb(255, 200, 80))
+    }
+    for p in g.sparks {
+        if p.glow { s.frame.glow(p.x + sx, p.y + sy, p.size * 2.2, zombie.rgb(p.r, p.g, p.b)) }
+    }
+    for b in g.blasts {
+        let t = b.age.to_f32() / 12.0
+        let k = ((1.0 - t) * 255.0).to_u32()
+        s.frame.glow(b.x + sx, b.y + sy, b.r * (0.45 + t * 0.75), zombie.rgb(255 * k / 255, 120 * k / 255, 20 * k / 255))
+        if b.age < 5 { s.frame.glow(b.x + sx, b.y + sy, b.r * 0.4, zombie.rgb(255, 240, 190)) }
     }
 }
 
-fn draw_soldier(mut c: ui.canvas.Ctx, x: f32, y: f32, firing: bool) {
-    let ink = rgb(30, 30, 40)
-    line(mut c, x, y, x, y + 14.0, 26.0, ink)
-    line(mut c, x, y, x, y + 14.0, 20.0, rgb(70, 130, 220))
-    dot(mut c, x, y - 14.0, 27.0, ink)
-    dot(mut c, x, y - 14.0, 22.0, rgb(245, 200, 160))
-    line(mut c, x - 9.0, y - 22.0, x + 9.0, y - 22.0, 11.0, rgb(90, 120, 60))
-    dot(mut c, x - 4.0, y - 14.0, 4.0, ink)
-    dot(mut c, x + 4.0, y - 14.0, 4.0, ink)
-    line(mut c, x + 11.0, y + 8.0, x + 11.0, y - 20.0, 7.0, ink)
-    if firing { dot(mut c, x + 11.0, y - 27.0, 14.0, rgb(255, 210, 60)) }
-}
-
-fn draw_field(g: zombie.Game, mut v: ui.View<zombie.Msg>) {
-    let w = g.view_w
-    let h = std.num.max<f32>(g.view_h - TOP_PAD - HUD_H - SHOP_H, 200.0)
-    let size = ui.Size { w, h }
-    let sx = w / 1000.0
-    let sy = h / 1000.0
-    v.stack("field", ui.Box { h: .Fixed { pt: h } }) { mut v =>
-        v.canvas("ground", size) { mut c, _ =>
-            line(mut c, 0.0, h / 2.0, w, h / 2.0, h + 4.0, rgb(58, 66, 58))
-            line(mut c, w / 2.0, 0.0, w / 2.0, h, w * 0.55, rgb(72, 74, 78))
-            for i in 0..8u64 {
-                let y = h * i.to_f32() / 8.0
-                line(mut c, w / 2.0, y + 10.0, w / 2.0, y + 30.0, 5.0, rgb(200, 190, 130))
-            }
-            line(mut c, 0.0, h * 0.9, w, h * 0.9, 10.0, rgb(150, 100, 60))
-        }
-        v.canvas("horde", size) { mut c, _ =>
-            for z in g.zombies { draw_zombie(mut c, z, z.x * sx, z.y * sy, g.tick) }
-        }
-        v.canvas("fx", size) { mut c, _ =>
-            let gx = w / 2.0
-            let gy = h * 0.945
-            for s in g.shots { line(mut c, gx + 11.0, gy - 24.0, s.x * sx, s.y * sy, 3.0, rgb(255, 225, 90)) }
-            draw_soldier(mut c, gx, gy, g.shots.len() > 0)
+priv fn Stage.bars(mut s: zombie.Stage, g: zombie.Game) {
+    for z in g.zeds {
+        if z.kind == zombie.Z_BOSS {
+            s.frame.rect(60, 92, 280, 12, zombie.rgb(30, 6, 8), 220, 6)
+            s.frame.rect(62, 94, std.num.max<i64>(0, (276.0 * z.hp / z.max).to_i64()), 8, zombie.rgb(226, 40, 46), 255, 4)
+            s.label(zombie.SPR_FONT_S, 200, 82, "SCHLÄCHTER", zombie.rgb(255, 130, 120), 1)
+        } else if z.hp < z.max && z.hp > 0.0 {
+            let y = (z.y - zombie.zed_radius(z.kind) - 8.0).to_i64()
+            s.frame.rect(z.x.to_i64() - 13, y, 26, 4, zombie.rgb(0, 0, 0), 180, 1)
+            s.frame.rect(z.x.to_i64() - 12, y + 1, std.num.max<i64>(1, (24.0 * z.hp / z.max).to_i64()), 2, zombie.rgb(240, 70, 60), 255, 0)
         }
     }
 }
 
-fn shop_button(g: zombie.Game, mut v: ui.View<zombie.Msg>, key: str, name: str, lv: u64, msg: zombie.Msg) {
-    let price = g.cost(msg)
-    let can = if price is .Some(p) { g.coins >= p } else { false }
-    let label = if price is .Some(p) { "$name Lv${lv} - $p" } else { "$name MAX" }
-    let style = v.style(ui.Style {
-        radius: 14.0, pad: ui.Insets.all(12.0)
-        bg: .Some(if can { rgb(240, 170, 50) } else { rgb(70, 72, 84) })
-        color: .Some(if can { rgb(30, 25, 10) } else { rgb(170, 170, 180) })
-        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
-    })
-    v.button_box(key, label, .Fill, .Fixed { pt: 52.0 }, style, msg)
+priv fn Stage.coins(mut s: zombie.Stage, g: zombie.Game, x: i64, y: i64) {
+    s.frame.draw(s.art, zombie.SPR_COIN, x.to_f32(), y.to_f32())
+    s.label(zombie.SPR_FONT_M, x + 14, y, "${g.save.coins}", zombie.rgb(255, 214, 90), 0)
 }
 
-pub fn draw(g: zombie.Game, mut v: ui.View<zombie.Msg>) {
-    let root = v.style(ui.Style { bg: .Some(rgb(28, 30, 38)) })
-    let big = v.style(ui.Style { color: .Some(rgb(255, 255, 255)), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
-    let gold = v.style(ui.Style { color: .Some(rgb(255, 205, 80)), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
-    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.col("pad", ui.Box { h: .Fixed { pt: TOP_PAD } }) { mut _v => }
-        v.col("hud", ui.Box { h: .Fixed { pt: HUD_H }, pad: ui.Insets.all(8.0), gap: 4.0 }) { mut v =>
-            v.row("top", ui.Box {}) { mut v =>
-                v.text("wave", "Wave ${g.wave}", big)
-                v.space()
-                v.text("coins", "${g.coins} coins", gold)
-            }
-            v.text("hp", "Base ${g.hp}/${g.max_hp()}   Kills ${g.total_kills}", big)
+priv fn Stage.hud(mut s: zombie.Stage, g: zombie.Game) {
+    s.frame.rect(0, 0, 400, 66, zombie.rgb(0, 0, 0), 120, 0)
+    s.coins(g, 20, 44)
+    s.label(zombie.SPR_FONT_M, 200, 44, "WELLE ${g.save.wave}", zombie.WHITE, 1)
+    s.button(350, 26, 38, 36, zombie.rgb(52, 54, 66), zombie.A_PAUSE, 0)
+    s.frame.rect(362, 36, 5, 16, zombie.WHITE, 255, 1)
+    s.frame.rect(372, 36, 5, 16, zombie.WHITE, 255, 1)
+
+    // Barricade health.
+    let h = g.frame_bottom()
+    let max = g.max_wall()
+    s.frame.draw(s.art, zombie.SPR_HEART, 20.0, (h - 76).to_f32())
+    s.frame.rect(34, h - 83, 130, 13, zombie.rgb(20, 10, 12), 220, 6)
+    let fill = (126 * std.num.max<i64>(0, g.save.wall_hp) / max)
+    s.frame.rect(36, h - 81, fill, 9, if g.save.wall_hp * 3 > max { zombie.rgb(92, 196, 90) } else { zombie.rgb(230, 60, 50) }, 255, 4)
+
+    // Ammunition.
+    if g.reload > 0 {
+        let total = zombie.weapon_reload(g.save.weapon)
+        let done = 100 - std.num.min<u32>(100, g.reload * 100 / total)
+        s.frame.rect(264, h - 83, 124, 13, zombie.rgb(20, 16, 10), 220, 6)
+        s.frame.rect(266, h - 81, (120 * done / 100).to_i64(), 9, zombie.rgb(240, 180, 60), 255, 4)
+        s.label(zombie.SPR_FONT_S, 326, h - 96, "Nachladen", zombie.rgb(240, 200, 120), 1)
+    } else {
+        s.label(zombie.SPR_FONT_M, 388, h - 78, "${g.ammo} / ${zombie.weapon_mag(g.save.weapon)}", zombie.WHITE, 2)
+    }
+
+    // Owned weapons to switch between.
+    let owned: Vec<u64> = []
+    for w in 0..zombie.WEAPONS { if g.save.weapon_lv[w] > 0 { owned.push(w) } }
+    let slot: i64 = 76
+    let left = 200 - owned.len().to_i64() * slot / 2
+    for i in 0..owned.len() {
+        let w = owned[i]
+        let x = left + i.to_i64() * slot
+        let active = w == g.save.weapon
+        s.button(x + 2, h - 62, slot - 4, 50, if active { zombie.rgb(120, 78, 30) } else { zombie.rgb(34, 36, 46) }, zombie.A_SWITCH, w)
+        s.frame.sprite(s.art, zombie.SPR_ICON + w, (x + slot / 2).to_f32(), (h - 37).to_f32(), zombie.WHITE, if active { 255 } else { 180 }, 0)
+    }
+
+    s.bars(g)
+    if g.banner > 0 {
+        let text = if g.boss_pending || g.save.wave % 5 == 0 { "BOSSWELLE" } else { "WELLE" }
+        s.label(zombie.SPR_FONT_L, 200, g.h.to_i64() / 3, "$text ${g.save.wave}", zombie.rgb(255, 90, 70), 1)
+    }
+    if g.save.wave == 1 && !g.aiming && g.banner == 0 {
+        s.label(zombie.SPR_FONT_M, 200, h - 250, "Finger halten und zielen", zombie.rgb(220, 226, 240), 1)
+    }
+    if g.aiming {
+        // Dotted sight line to the finger.
+        let fx = 200.0
+        let fy = g.hero_y()
+        for i in 3..11u64 {
+            let t = i.to_f32() / 11.0
+            s.frame.glow(fx + (g.aim_x - fx) * t, fy + (g.aim_y - fy) * t, 2.0, zombie.rgb(140, 40, 30))
         }
-        draw_field(g, mut v)
-        v.col("shop", ui.Box { h: .Fixed { pt: SHOP_H }, pad: ui.Insets.all(10.0), gap: 8.0 }) { mut v =>
-            v.row("r1", ui.Box { gap: 8.0 }) { mut v =>
-                shop_button(g, mut v, "dmg", "Damage", g.damage_lv, .BuyDamage)
-                shop_button(g, mut v, "rate", "Fire rate", g.fire_lv, .BuyFire)
-            }
-            v.row("r2", ui.Box { gap: 8.0 }) { mut v =>
-                shop_button(g, mut v, "multi", "Multishot", g.multi_lv, .BuyMulti)
-                shop_button(g, mut v, "base", "Base", g.base_lv, .BuyBase)
-            }
-        }
+        s.frame.glow(g.aim_x, g.aim_y, 9.0, zombie.rgb(150, 30, 20))
+        s.frame.rect(g.aim_x.to_i64() - 12, g.aim_y.to_i64() - 1, 8, 2, zombie.rgb(255, 90, 70), 230, 0)
+        s.frame.rect(g.aim_x.to_i64() + 4, g.aim_y.to_i64() - 1, 8, 2, zombie.rgb(255, 90, 70), 230, 0)
+        s.frame.rect(g.aim_x.to_i64() - 1, g.aim_y.to_i64() - 12, 2, 8, zombie.rgb(255, 90, 70), 230, 0)
+        s.frame.rect(g.aim_x.to_i64() - 1, g.aim_y.to_i64() + 4, 2, 8, zombie.rgb(255, 90, 70), 230, 0)
     }
 }
 
-impl ui.App<zombie.Msg> for zombie.Game {
-    fn draw(g: zombie.Game, mut v: ui.View<zombie.Msg>) { zombie.draw(g, mut v) }
-    fn on(mut g: zombie.Game, msg: zombie.Msg, mut _cmds: ui.Cmds<zombie.Msg>) { g.buy(msg) }
+pub fn Game.frame_bottom(g: zombie.Game) -> i64 { g.h.to_i64() }
+
+priv fn Stage.dim(mut s: zombie.Stage, alpha: u32) {
+    s.frame.rect(0, 0, 400, s.frame.h, zombie.rgb(4, 4, 10), alpha, 0)
+    // Buttons underneath must not react through the overlay.
+    s.buttons = []
+}
+
+priv fn Stage.menu(mut s: zombie.Stage, g: zombie.Game) {
+    s.dim(70)
+    let mid = s.frame.h / 2
+    s.frame.draw(s.art, zombie.SPR_TITLE, 200.0, (mid - 190).to_f32())
+    let y = mid - 40
+    if g.save.started {
+        s.big_button(y, "WEITERSPIELEN", zombie.rgb(58, 128, 58), zombie.A_CONTINUE)
+        s.big_button(y + 74, "NEUES SPIEL", zombie.rgb(150, 44, 40), zombie.A_NEW)
+    } else {
+        s.big_button(y, "SPIEL STARTEN", zombie.rgb(58, 128, 58), zombie.A_NEW)
+    }
+    let sound = if g.save.muted { "TON: AUS" } else { "TON: AN" }
+    s.big_button(y + (if g.save.started { 160 } else { 86 }), sound, zombie.rgb(52, 56, 72), zombie.A_SOUND)
+    if g.save.started {
+        s.label(zombie.SPR_FONT_S, 200, y + 250, "Beste Welle ${g.save.best}   -  ${g.save.kills} Zombies", zombie.rgb(200, 205, 220), 1)
+    }
+}
+
+priv fn Stage.item(mut s: zombie.Stage, g: zombie.Game, y: i64, icon: u64, name: str, detail: str, price: Option<u64>, act: u32, arg: u64, equip: bool) {
+    s.frame.rect(14, y, 372, 82, zombie.rgb(28, 30, 42), 235, 14)
+    s.frame.rect(22, y + 10, 92, 62, zombie.rgb(14, 15, 22), 255, 10)
+    s.frame.draw(s.art, icon, 68.0, (y + 41).to_f32())
+    s.label(zombie.SPR_FONT_M, 124, y + 27, name, zombie.WHITE, 0)
+    s.label(zombie.SPR_FONT_S, 124, y + 55, detail, zombie.rgb(170, 178, 200), 0)
+    if equip {
+        s.button(286, y + 19, 90, 46, zombie.rgb(52, 90, 150), act, arg)
+        s.label(zombie.SPR_FONT_S, 331, y + 42, "Nehmen", zombie.WHITE, 1)
+    } else if price is .Some(p) {
+        let ok = g.save.coins >= p
+        s.button(286, y + 19, 90, 46, if ok { zombie.rgb(58, 128, 58) } else { zombie.rgb(64, 64, 74) }, act, arg)
+        s.frame.draw(s.art, zombie.SPR_COIN, 300.0, (y + 42).to_f32())
+        s.label(zombie.SPR_FONT_S, 340, y + 42, "$p", if ok { zombie.WHITE } else { zombie.rgb(160, 160, 170) }, 1)
+    } else {
+        s.label(zombie.SPR_FONT_M, 331, y + 42, "MAX", zombie.rgb(255, 214, 90), 1)
+    }
+}
+
+priv fn Stage.shop(mut s: zombie.Stage, g: zombie.Game) {
+    s.dim(150)
+    s.label(zombie.SPR_FONT_L, 200, 52, "WAFFENLAGER", zombie.rgb(255, 214, 90), 1)
+    s.coins(g, 160, 92)
+    if g.earned > 0 { s.label(zombie.SPR_FONT_S, 388, 92, "+${g.earned}", zombie.rgb(130, 220, 120), 2) }
+    let names = ["Waffen", "Helfer", "Basis"]
+    for i in 0..3u64 {
+        let x = 14 + i.to_i64() * 126
+        let on = g.tab.to_u64() == i
+        s.button(x, 116, 120, 42, if on { zombie.rgb(120, 78, 30) } else { zombie.rgb(40, 42, 56) }, zombie.A_TAB, i)
+        s.label(zombie.SPR_FONT_M, x + 60, 137, names[i], zombie.WHITE, 1)
+    }
+    let top: i64 = 172
+    let step: i64 = std.num.min<i64>(90, (s.frame.h - top - 90) / 5)
+    if g.tab == 0 {
+        for w in 0..zombie.WEAPONS {
+            let lv = g.save.weapon_lv[w]
+            let detail = if lv == 0 { weapon_blurb(w) } else if g.save.weapon == w { "Stufe $lv   -  ausgerüstet" } else { "Stufe $lv" }
+            s.item(g, top + w.to_i64() * step, zombie.SPR_ICON + w, zombie.weapon_name(w), detail, g.weapon_cost(w), zombie.A_WEAPON, w, lv > 0 && g.save.weapon != w)
+        }
+    } else if g.tab == 1 {
+        let names = ["Söldnerin Kim", "Söldner Rolf", "Turm links", "Turm rechts"]
+        for i in 0..4u64 {
+            let lv = g.helper_lv(i)
+            let icon = if i < 2 { zombie.SPR_MERC + 8 } else { zombie.SPR_TURRET + 8 }
+            let detail = if lv == 0 { "Kämpft automatisch mit" } else { "Stufe $lv" }
+            s.item(g, top + i.to_i64() * step, icon, names[i], detail, g.helper_cost(i), zombie.A_HELPER, i, false)
+        }
+    } else {
+        s.item(g, top, zombie.SPR_HEART, "Barrikade ausbauen", "${g.max_wall()} Lebenspunkte", g.wall_cost(), zombie.A_WALL, 0, false)
+        let missing = g.repair_cost()
+        s.item(g, top + step, zombie.SPR_HEART, "Reparieren", "${g.save.wall_hp} / ${g.max_wall()}", if missing > 0 { Option<u64>.Some(missing) } else { Option<u64>.None }, zombie.A_REPAIR, 0, false)
+    }
+    s.button(70, s.frame.h - 78, 260, 56, zombie.rgb(150, 44, 40), zombie.A_NEXT, 0)
+    s.label(zombie.SPR_FONT_M, 200, s.frame.h - 50, "WELLE ${g.save.wave} STARTEN", zombie.WHITE, 1)
+}
+
+priv fn weapon_blurb(w: u64) -> str {
+    if w == 1 { "8 Kugeln pro Schuss" } else if w == 2 { "Schnell und genau" } else if w == 3 { "120 Schuss Dauerfeuer" } else if w == 4 { "Explodiert im Pulk" } else { "" }
+}
+
+/// Draws the whole screen for the current state.
+pub fn Stage.render(mut s: zombie.Stage, mut g: zombie.Game) {
+    if g.clear_ground {
+        s.pave()
+        g.clear_ground = false
+    }
+    let stamps = std.mem.take(mut g.stamps)
+    for st in stamps { s.ground.sprite(s.art, st.sprite, st.x, st.y, zombie.WHITE, 225, 0) }
+    s.buttons = []
+    s.world(g)
+    if g.screen == zombie.S_PLAY {
+        if g.hurt > 0 || g.save.wall_hp * 4 < g.max_wall() {
+            s.frame.vignette(zombie.rgb(170, 8, 8), if g.hurt > 0 { 25 * g.hurt } else { 90 })
+        }
+        s.hud(g)
+    } else if g.screen == zombie.S_MENU {
+        s.menu(g)
+    } else if g.screen == zombie.S_SHOP {
+        s.shop(g)
+    } else if g.screen == zombie.S_PAUSE {
+        s.dim(160)
+        s.label(zombie.SPR_FONT_L, 200, s.frame.h / 2 - 110, "PAUSE", zombie.WHITE, 1)
+        s.big_button(s.frame.h / 2 - 40, "WEITER", zombie.rgb(58, 128, 58), zombie.A_RESUME)
+        s.big_button(s.frame.h / 2 + 34, "HAUPTMENÜ", zombie.rgb(52, 56, 72), zombie.A_MENU)
+    } else {
+        s.dim(150)
+        s.frame.vignette(zombie.rgb(150, 0, 0), 220)
+        s.label(zombie.SPR_FONT_L, 200, s.frame.h / 2 - 130, "ÜBERRANNT", zombie.rgb(255, 80, 64), 1)
+        s.label(zombie.SPR_FONT_M, 200, s.frame.h / 2 - 80, "Welle ${g.save.wave}   -  +${g.earned} Münzen", zombie.WHITE, 1)
+        s.big_button(s.frame.h / 2 - 30, "NOCHMAL", zombie.rgb(150, 44, 40), zombie.A_RETRY)
+        s.big_button(s.frame.h / 2 + 44, "AUFRÜSTEN", zombie.rgb(58, 128, 58), zombie.A_SHOP)
+    }
+}
+
+// ----------------------------------------------------------------- touch
+
+pub const TOUCH_DOWN: u32 = 0
+pub const TOUCH_MOVE: u32 = 1
+pub const TOUCH_UP: u32 = 2
+
+/// A touch in world coordinates: buttons first, otherwise aim.
+pub fn Stage.touch(mut s: zombie.Stage, mut g: zombie.Game, kind: u32, x: f32, y: f32) {
+    if kind == zombie.TOUCH_UP {
+        g.aiming = false
+        return
+    }
+    if kind == zombie.TOUCH_DOWN {
+        let px = x.to_i64()
+        let py = y.to_i64()
+        for i in 0..s.buttons.len() {
+            let b = s.buttons[s.buttons.len() - 1 - i]
+            if px >= b.x && px < b.x + b.w && py >= b.y && py < b.y + b.h {
+                // The old buttons are gone once the screen changes.
+                s.buttons = []
+                g.action(b.act, b.arg)
+                return
+            }
+        }
+        if g.screen != zombie.S_PLAY { return }
+        g.aiming = true
+    }
+    if g.aiming {
+        g.aim_x = x
+        g.aim_y = std.f32.min(y, g.hero_y() - 20.0)
+    }
+}
+
+/// The Android back button.
+pub fn Game.back(mut g: zombie.Game) {
+    if g.screen == zombie.S_PLAY { g.action(zombie.A_PAUSE, 0) }
+    else if g.screen == zombie.S_PAUSE { g.action(zombie.A_RESUME, 0) }
+    else if g.screen == zombie.S_SHOP { g.action(zombie.A_MENU, 0) }
 }

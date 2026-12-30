@@ -12,6 +12,12 @@ Package {
             "blood_android_event",
             "blood_android_snapshot",
             "zombie_on_create",
+            "zombie_native_init",
+            "zombie_asset_size",
+            "zombie_asset_read",
+            "zombie_save_read",
+            "zombie_save_write",
+            "zombie_sfx",
             "ANativeActivity_onCreate",
         ]
         common: Link {
@@ -22,10 +28,11 @@ Package {
                 "android/host/text_android.c",
                 "android/host/text_atlas_android.c",
                 "android/host/bootstrap_android.c",
+                "native/zombie_native.c",
             ]
             include_dirs: ["android"]
             c_flags: ["-std=c23"]
-            libs: ["android", "log", "m", "dl"]
+            libs: ["android", "log", "m", "dl", "aaudio"]
         }
     }
 }

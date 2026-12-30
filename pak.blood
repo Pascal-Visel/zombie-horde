@@ -1,0 +1,300 @@
+namespace zombie
+
+// The sprite pack and a small software renderer: everything on screen is drawn here, pixel by pixel.
+
+@derive(Copy)
+pub struct Sprite { pub off: u64, pub w: i64, pub h: i64, pub px: i64, pub py: i64 }
+
+pub struct Art {
+    pub data: Vec<u8>
+    pub sprites: Vec<zombie.Sprite>
+}
+
+priv fn read_u16(d: Vec<u8>, at: u64) -> u64 { d[at].to_u64() | (d[at + 1].to_u64() << 8) }
+priv fn read_i16(d: Vec<u8>, at: u64) -> i64 {
+    let v = read_u16(d, at).to_i64()
+    if v >= 32768 { v - 65536 } else { v }
+}
+
+/// Parses `assets/game.pak`. A damaged pack yields no sprites.
+pub fn Art.load(move data: Vec<u8>) -> zombie.Art {
+    let sprites: Vec<zombie.Sprite> = []
+    if data.len() > 8 && data[0] == 90u8 && data[1] == 80u8 {
+        let n = read_u16(data, 4) | (read_u16(data, 6) << 16)
+        let off = 8 + 8 * n
+        for i in 0..n {
+            let at = 8 + 8 * i
+            let w = read_u16(data, at)
+            let h = read_u16(data, at + 2)
+            if off + w * h * 4 > data.len() { break }
+            sprites.push(zombie.Sprite { off, w: w.to_i64(), h: h.to_i64(), px: read_i16(data, at + 4), py: read_i16(data, at + 6) })
+            off += w * h * 4
+        }
+    }
+    zombie.Art { data: move data, sprites: move sprites }
+}
+
+/// An opaque RGBA image we draw into.
+pub struct Canvas {
+    pub px: Vec<u8>
+    pub w: i64
+    pub h: i64
+}
+
+pub fn Canvas.new(w: i64, h: i64) -> zombie.Canvas {
+    let px: Vec<u8> = []
+    std.Vec.resize_u8(mut px, (w * h * 4).to_u64(), 255u8)
+    zombie.Canvas { px: move px, w, h }
+}
+
+@derive(Copy)
+pub struct Color { pub r: u32, pub g: u32, pub b: u32 }
+
+pub const WHITE: zombie.Color = zombie.Color { r: 255, g: 255, b: 255 }
+
+pub fn rgb(r: u32, g: u32, b: u32) -> zombie.Color { zombie.Color { r, g, b } }
+
+priv fn mix(under: u8, over: u32, a: u32) -> u8 {
+    ((under.to_u32() * (255 - a) + over * a + 127) / 255).to_u8()
+}
+
+/// Draws sprite `id` with its pivot at (x, y). `tint` multiplies, `white` blends toward white.
+pub fn Canvas.sprite(mut c: zombie.Canvas, art: zombie.Art, id: u64, x: f32, y: f32, tint: zombie.Color, alpha: u32, white: u32) {
+    if id >= art.sprites.len() { return }
+    let s = art.sprites[id]
+    let left = x.to_i64() - s.px
+    let top = y.to_i64() - s.py
+    let x0 = std.num.max<i64>(0, -left)
+    let x1 = std.num.min<i64>(s.w, c.w - left)
+    let y0 = std.num.max<i64>(0, -top)
+    let y1 = std.num.min<i64>(s.h, c.h - top)
+    if x0 >= x1 || y0 >= y1 { return }
+    for sy in y0..y1 {
+        let src = s.off + ((sy * s.w + x0) * 4).to_u64()
+        let dst = (((top + sy) * c.w + left + x0) * 4).to_u64()
+        for i in 0..(x1 - x0).to_u64() {
+            let p = src + i * 4
+            let a = art.data[p + 3].to_u32() * alpha / 255
+            if a == 0 { continue }
+            let r = art.data[p].to_u32() * tint.r / 255
+            let g = art.data[p + 1].to_u32() * tint.g / 255
+            let b = art.data[p + 2].to_u32() * tint.b / 255
+            if white > 0 {
+                r += (255 - r) * white / 255
+                g += (255 - g) * white / 255
+                b += (255 - b) * white / 255
+            }
+            let q = dst + i * 4
+            c.px[q] = mix(c.px[q], r, a)
+            c.px[q + 1] = mix(c.px[q + 1], g, a)
+            c.px[q + 2] = mix(c.px[q + 2], b, a)
+        }
+    }
+}
+
+pub fn Canvas.draw(mut c: zombie.Canvas, art: zombie.Art, id: u64, x: f32, y: f32) {
+    c.sprite(art, id, x, y, zombie.WHITE, 255, 0)
+}
+
+/// Flat rectangle with `alpha` and rounded corners of radius `round`.
+pub fn Canvas.rect(mut c: zombie.Canvas, x: i64, y: i64, w: i64, h: i64, col: zombie.Color, alpha: u32, round: i64) {
+    let y0 = std.num.max<i64>(0, y)
+    let y1 = std.num.min<i64>(c.h, y + h)
+    for yy in y0..y1 {
+        let edge = std.num.min<i64>(yy - y, y + h - 1 - yy)
+        let inset: i64 = 0
+        if edge < round {
+            let dy = (round - edge).to_f32() - 0.5
+            let r = round.to_f32()
+            inset = (r - std.f32.sqrt(std.f32.max(0.0, r * r - dy * dy))).to_i64()
+        }
+        let x0 = std.num.max<i64>(0, x + inset)
+        let x1 = std.num.min<i64>(c.w, x + w - inset)
+        for xx in x0..x1 {
+            let q = ((yy * c.w + xx) * 4).to_u64()
+            c.px[q] = mix(c.px[q], col.r, alpha)
+            c.px[q + 1] = mix(c.px[q + 1], col.g, alpha)
+            c.px[q + 2] = mix(c.px[q + 2], col.b, alpha)
+        }
+    }
+}
+
+priv fn add_sat(under: u8, over: u32) -> u8 { std.num.min<u32>(255, under.to_u32() + over).to_u8() }
+
+/// Additive soft light blob: brightens, never darkens.
+pub fn Canvas.glow(mut c: zombie.Canvas, x: f32, y: f32, radius: f32, col: zombie.Color) {
+    if radius < 0.5 { return }
+    let cx = x.to_i64()
+    let cy = y.to_i64()
+    let r = radius.to_i64() + 1
+    let inv = 1.0 / (radius * radius)
+    let y0 = std.num.max<i64>(0, cy - r)
+    let y1 = std.num.min<i64>(c.h, cy + r)
+    let x0 = std.num.max<i64>(0, cx - r)
+    let x1 = std.num.min<i64>(c.w, cx + r)
+    for yy in y0..y1 {
+        let dy = yy.to_f32() - y
+        for xx in x0..x1 {
+            let dx = xx.to_f32() - x
+            let k = 1.0 - (dx * dx + dy * dy) * inv
+            if k <= 0.0 { continue }
+            let s = (k * k * 256.0).to_u32()
+            let q = ((yy * c.w + xx) * 4).to_u64()
+            c.px[q] = add_sat(c.px[q], col.r * s / 256)
+            c.px[q + 1] = add_sat(c.px[q + 1], col.g * s / 256)
+            c.px[q + 2] = add_sat(c.px[q + 2], col.b * s / 256)
+        }
+    }
+}
+
+/// A tracer: glow dots along a line, fading toward the tail.
+pub fn Canvas.streak(mut c: zombie.Canvas, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, col: zombie.Color) {
+    let steps = std.num.max<u64>(2, (std.f32.hypot(x1 - x0, y1 - y0) / (radius * 0.8)).to_u64())
+    for i in 0..steps + 1 {
+        let t = i.to_f32() / steps.to_f32()
+        let fade = 40 + (215.0 * t).to_u32()
+        c.glow(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, radius, zombie.rgb(col.r * fade / 255, col.g * fade / 255, col.b * fade / 255))
+    }
+}
+
+// ----------------------------------------------------------------- lighting
+
+/// A light. `cone` above -1 limits it to directions within that cosine of (dx, dy).
+@derive(Copy)
+pub struct Light {
+    pub x: f32
+    pub y: f32
+    pub radius: f32
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub dx: f32
+    pub dy: f32
+    pub cone: f32
+}
+
+const CELL: i64 = 8
+
+/// Multiplies the picture by ambient moonlight plus all lights, on a coarse grid that is interpolated per pixel.
+pub fn Canvas.light(mut c: zombie.Canvas, lights: Vec<zombie.Light>, ar: f32, ag: f32, ab: f32) {
+    let gw = c.w / CELL + 2
+    let gh = c.h / CELL + 2
+    let grid: Vec<u32> = []
+    for gy in 0..gh {
+        for gx in 0..gw {
+            let px = (gx * CELL).to_f32()
+            let py = (gy * CELL).to_f32()
+            let r = ar
+            let g = ag
+            let b = ab
+            for l in lights {
+                let dx = px - l.x
+                let dy = py - l.y
+                let d2 = dx * dx + dy * dy
+                let r2 = l.radius * l.radius
+                if d2 >= r2 { continue }
+                let k = 1.0 - d2 / r2
+                if l.cone > -1.0 {
+                    let d = std.f32.sqrt(d2) + 0.001
+                    let cosine = (dx * l.dx + dy * l.dy) / d
+                    if cosine <= l.cone { continue }
+                    k = k * std.f32.min(1.0, (cosine - l.cone) / (1.0 - l.cone) * 2.2)
+                }
+                r += l.r * k
+                g += l.g * k
+                b += l.b * k
+            }
+            grid.push((std.f32.min(r, 1.7) * 256.0).to_u32())
+            grid.push((std.f32.min(g, 1.7) * 256.0).to_u32())
+            grid.push((std.f32.min(b, 1.7) * 256.0).to_u32())
+        }
+    }
+    let row = (gw * 3).to_u64()
+    for y in 0..c.h {
+        let fy = (y % CELL).to_u32()
+        let base = ((y / CELL) * gw * 3).to_u64()
+        for gx in 0..(c.w + CELL - 1) / CELL {
+            let at = base + (gx * 3).to_u64()
+            let lr = (grid[at] * (8 - fy) + grid[at + row] * fy) / 8
+            let lg = (grid[at + 1] * (8 - fy) + grid[at + row + 1] * fy) / 8
+            let lb = (grid[at + 2] * (8 - fy) + grid[at + row + 2] * fy) / 8
+            let rr = (grid[at + 3] * (8 - fy) + grid[at + row + 3] * fy) / 8
+            let rg = (grid[at + 4] * (8 - fy) + grid[at + row + 4] * fy) / 8
+            let rb = (grid[at + 5] * (8 - fy) + grid[at + row + 5] * fy) / 8
+            let end = std.num.min<i64>(c.w, gx * CELL + CELL)
+            for x in gx * CELL..end {
+                let fx = (x - gx * CELL).to_u32()
+                let q = ((y * c.w + x) * 4).to_u64()
+                c.px[q] = std.num.min<u32>(255, c.px[q].to_u32() * ((lr * (8 - fx) + rr * fx) / 8) / 256).to_u8()
+                c.px[q + 1] = std.num.min<u32>(255, c.px[q + 1].to_u32() * ((lg * (8 - fx) + rg * fx) / 8) / 256).to_u8()
+                c.px[q + 2] = std.num.min<u32>(255, c.px[q + 2].to_u32() * ((lb * (8 - fx) + rb * fx) / 8) / 256).to_u8()
+            }
+        }
+    }
+}
+
+/// Red rim around the screen; `strength` up to 255.
+pub fn Canvas.vignette(mut c: zombie.Canvas, col: zombie.Color, strength: u32) {
+    let rim: i64 = 56
+    for y in 0..c.h {
+        let ey = std.num.min<i64>(y, c.h - 1 - y)
+        for x in 0..c.w {
+            if ey >= rim && x >= rim && x < c.w - rim { continue }
+            let e = std.num.min<i64>(ey, std.num.min<i64>(x, c.w - 1 - x))
+            if e >= rim { continue }
+            let a = ((rim - e) * (rim - e) * strength.to_i64() / (rim * rim)).to_u32()
+            let q = ((y * c.w + x) * 4).to_u64()
+            c.px[q] = mix(c.px[q], col.r, a)
+            c.px[q + 1] = mix(c.px[q + 1], col.g, a)
+            c.px[q + 2] = mix(c.px[q + 2], col.b, a)
+        }
+    }
+}
+
+// ----------------------------------------------------------------- text
+
+priv fn glyph(ch: u32) -> u64 {
+    if ch >= 32 && ch < 127 { return (ch - 32).to_u64() }
+    if ch == 196 { 95 } else if ch == 214 { 96 } else if ch == 220 { 97 } else if ch == 228 { 98 }
+    else if ch == 246 { 99 } else if ch == 252 { 100 } else if ch == 223 { 101 } else { 31 }
+}
+
+/// Code points of `s`; the font only holds ASCII and Latin-1, so two-byte sequences are enough.
+priv fn codes(s: str) -> Vec<u32> {
+    let bytes = std.bytes.of_str(s)
+    let out: Vec<u32> = []
+    let lead: u32 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i].to_u32()
+        if b >= 194 && b < 224 { lead = b }
+        else if lead > 0 { out.push((lead % 32) * 64 + b % 64); lead = 0 }
+        else { out.push(b) }
+    }
+    out
+}
+
+pub fn Art.text_width(art: zombie.Art, font: u64, s: str) -> i64 {
+    let w: i64 = 0
+    for ch in codes(s) {
+        let id = font + glyph(ch)
+        if id < art.sprites.len() { w += art.sprites[id].px }
+    }
+    w
+}
+
+/// Text whose vertical middle is `y`. `align` 0 starts at `x`, 1 centres, 2 ends there.
+pub fn Canvas.text(mut c: zombie.Canvas, art: zombie.Art, font: u64, x: i64, y: i64, s: str, col: zombie.Color, align: u32) {
+    let width = art.text_width(font, s)
+    let at = if align == 0 { x } else if align == 1 { x - width / 2 } else { x - width }
+    for ch in codes(s) {
+        let id = font + glyph(ch)
+        if id >= art.sprites.len() { continue }
+        let adv = art.sprites[id].px
+        // Glyphs store their advance and half height where other sprites store a pivot.
+        let gx = (at - 1 + adv).to_f32()
+        let gy = y.to_f32()
+        c.sprite(art, id, gx, gy, zombie.rgb(0, 0, 0), 170, 0)
+        c.sprite(art, id, gx - 1.0, gy - 1.0, col, 255, 0)
+        at += adv
+    }
+}
