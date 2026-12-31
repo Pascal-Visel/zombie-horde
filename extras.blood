@@ -60,7 +60,10 @@ fn Game.hit_prop(mut g: zombie.Game, ax: f32, ay: f32, bx: f32, by: f32) -> bool
 fn Game.open_crate(mut g: zombie.Game, x: f32, y: f32) {
     let what = g.random(3).to_u32()
     let amount: u64 = 0
-    if what == 1 && g.save.wall_hp < g.max_wall() {
+    if what == 1 && g.run.on && g.run.hp < g.max_hero() {
+        amount = std.num.min<i64>(g.max_hero() - g.run.hp, g.max_hero() / 3).to_u64()
+        g.run.hp += amount.to_i64()
+    } else if what == 1 && !g.run.on && g.save.wall_hp < g.max_wall() {
         amount = std.num.min<i64>(g.max_wall() - g.save.wall_hp, g.max_wall() / 3).to_u64()
         g.save.wall_hp += amount.to_i64()
     } else if what == 2 {
@@ -99,7 +102,8 @@ fn Game.zap(mut g: zombie.Game, mx: f32, my: f32, dmg: f32, jumps: u32) {
     for i in 0..g.zeds.len() {
         let z = g.zeds[i]
         if z.hp <= 0.0 || z.y < 0.0 { continue }
-        if std.f32.abs(angle_to(200.0, g.hero_y(), z.x, z.y) - g.angle) > 0.2 { continue }
+        let off = std.f32.abs(g.hero_angle(z.x, z.y) - g.angle)
+        if std.f32.min(off, 6.2832 - off) > 0.2 { continue }
         let d = std.f32.hypot(z.x - mx, z.y - my)
         if d < best {
             best = d
@@ -167,9 +171,9 @@ fn Game.use_ability(mut g: zombie.Game, a: u64) {
             }
         }
         let flight: u32 = 16
-        let vx = (tx - 200.0) / flight.to_f32()
+        let vx = (tx - g.hero_x()) / flight.to_f32()
         let vy = (ty - g.hero_y()) / flight.to_f32()
-        g.bullets.push(zombie.Bullet { x: 200.0, y: g.hero_y(), vx, vy, dmg: power * 5.0, pierce: 0, kind: zombie.B_GRENADE, bounce: 0, last: 0, ttl: flight })
+        g.bullets.push(zombie.Bullet { x: g.hero_x(), y: g.hero_y(), vx, vy, dmg: power * 5.0, pierce: 0, kind: zombie.B_GRENADE, bounce: 0, last: 0, ttl: flight })
     } else if a == 1 {
         for i in 0..10u64 {
             let x = (if i % 2 == 0 { 120.0f32 } else { 280.0 }) + g.frand(-50.0, 50.0)

@@ -1,0 +1,207 @@
+namespace zombie
+
+// The breakout: every third wave the hero leaves the barricade, walks freely, shoots on his own,
+// collects three fuel cans and has to reach the exit alive.
+
+pub const CANS: u32 = 3
+/// Steps the hero has to stay at a can to fill it.
+pub const FILL: u32 = 40
+
+/// Boss waves stay at the barricade.
+pub fn is_breakout(wave: u32) -> bool { wave % 3 == 0 && wave % 5 != 0 }
+
+@derive(Copy)
+pub struct Can { pub x: f32, pub y: f32, pub fill: u32 }
+
+/// Position, health and goals of the walking hero; unused while defending.
+pub struct Run {
+    pub on: bool
+    pub x: f32
+    pub y: f32
+    pub px: f32
+    pub py: f32
+    pub hp: i64
+    pub cans: Vec<zombie.Can>
+    pub got: u32
+    /// Thumb stick: where the touch started and the wanted direction, length 0..1.
+    pub steering: bool
+    pub from_x: f32
+    pub from_y: f32
+    pub dx: f32
+    pub dy: f32
+}
+
+pub fn Run.new() -> zombie.Run {
+    zombie.Run { on: false, x: 200.0, y: 600.0, px: 200.0, py: 600.0, hp: 100, cans: [], got: 0, steering: false, from_x: 0.0, from_y: 0.0, dx: 0.0, dy: 0.0 }
+}
+
+pub fn Game.max_hero(g: zombie.Game) -> i64 { 100 + 20 * g.save.wall_lv.to_i64() }
+pub fn Game.exit_x(g: zombie.Game) -> f32 { 200.0 }
+pub fn Game.exit_y(g: zombie.Game) -> f32 { 112.0 }
+pub fn Game.exit_open(g: zombie.Game) -> bool { g.run.got >= zombie.CANS }
+
+fn Game.begin_run(mut g: zombie.Game) {
+    g.run = zombie.Run.new()
+    g.run.on = true
+    g.run.y = g.h * 0.66
+    g.run.py = g.run.y
+    g.run.hp = g.max_hero()
+    let cans: Vec<zombie.Can> = []
+    let left = g.frand(50.0, 130.0)
+    let high = g.frand(170.0, g.h * 0.34)
+    cans.push(zombie.Can { x: left, y: high, fill: 0 })
+    let right = g.frand(270.0, 350.0)
+    let middle = g.frand(g.h * 0.36, g.h * 0.54)
+    cans.push(zombie.Can { x: right, y: middle, fill: 0 })
+    let any = g.frand(60.0, 340.0)
+    let low = g.frand(g.h * 0.72, g.h - 190.0)
+    cans.push(zombie.Can { x: any, y: low, fill: 0 })
+    g.run.cans = move cans
+}
+
+/// A thumb landed (`start`) or moved.
+pub fn Game.steer(mut g: zombie.Game, start: bool, x: f32, y: f32) {
+    if start || !g.run.steering {
+        g.run.steering = true
+        g.run.from_x = x
+        g.run.from_y = y
+    }
+    let dx = x - g.run.from_x
+    let dy = y - g.run.from_y
+    let len = std.f32.hypot(dx, dy)
+    if len < 6.0 {
+        g.run.dx = 0.0
+        g.run.dy = 0.0
+        return
+    }
+    // The stick follows a thumb that wanders off, so turning back is quick.
+    if len > 56.0 {
+        g.run.from_x = x - dx / len * 56.0
+        g.run.from_y = y - dy / len * 56.0
+    }
+    let push = std.f32.min(1.0, len / 40.0)
+    g.run.dx = dx / len * push
+    g.run.dy = dy / len * push
+}
+
+pub fn Game.release(mut g: zombie.Game) {
+    g.run.steering = false
+    g.run.dx = 0.0
+    g.run.dy = 0.0
+}
+
+/// Walking, picking up cans and picking the target to shoot at.
+fn Game.walk(mut g: zombie.Game) {
+    g.run.px = g.run.x
+    g.run.py = g.run.y
+    g.run.x = std.f32.clamp(g.run.x + g.run.dx * 4.6, 56.0, 344.0)
+    g.run.y = std.f32.clamp(g.run.y + g.run.dy * 4.6, 100.0, g.h - 110.0)
+
+    let left: Vec<zombie.Can> = []
+    let found: u32 = 0
+    for first in g.run.cans {
+        let c = first
+        // Filling takes a moment; stepping away lets it drain again.
+        if std.f32.hypot(c.x - g.run.x, c.y - g.run.y) < 34.0 { c.fill += 1 } else if c.fill > 0 { c.fill -= 1 }
+        if c.fill >= zombie.FILL { found += 1 } else { left.push(c) }
+    }
+    g.run.cans = move left
+    if found > 0 {
+        g.run.got += found
+        g.notes.push(zombie.Note { x: g.run.x, y: g.run.y - 40.0, what: 3, amount: g.run.got.to_u64(), age: 0 })
+        g.sound(zombie.SFX_BUY)
+    }
+
+    // Aim at the closest zombie that is on the screen.
+    let reach: f32 = if g.save.weapon == 5 { 150.0 } else { 430.0 }
+    let best = reach
+    g.aiming = false
+    for z in g.zeds {
+        if z.hp <= 0.0 || z.x < 0.0 || z.x > 400.0 || z.y < 0.0 || z.y > g.h { continue }
+        let d = std.f32.hypot(z.x - g.run.x, z.y - g.run.y)
+        if d < best {
+            best = d
+            g.aiming = true
+            g.aim_x = z.x
+            g.aim_y = z.y
+        }
+    }
+}
+
+/// Zombies pour in from every side; faster once the exit is open.
+fn Game.spawn_around(mut g: zombie.Game) {
+    if g.spawn_in > 0 {
+        if g.slow == 0 || g.tick % 3 == 0 { g.spawn_in -= 1 }
+        return
+    }
+    if g.zeds.len() >= std.num.min<u64>(13 + g.save.wave.to_u64(), 40) { return }
+    let kind = g.pick_kind()
+    let side = g.random(4)
+    let along = g.frand(60.0, 340.0)
+    let down = g.frand(90.0, g.h - 100.0)
+    let x = if side == 0 { -18.0f32 } else if side == 1 { 418.0 } else { along }
+    let y = if side == 2 { -20.0f32 } else if side == 3 { g.h + 16.0 } else { down }
+    // Never right on top of the hero.
+    if std.f32.hypot(x - g.run.x, y - g.run.y) < 190.0 { return }
+    g.add_zed(kind, x, y)
+    if g.to_spawn > 0 { g.to_spawn -= 1 }
+    let gap: u32 = if g.save.wave < 14 { 22 - g.save.wave } else { 8 }
+    g.spawn_in = (if g.exit_open() { gap / 2 } else { gap }) + g.random(8).to_u32()
+    if g.event == zombie.EVENT_BLOODMOON { g.spawn_in = g.spawn_in * 2 / 3 }
+}
+
+fn Game.chase(mut g: zombie.Game) {
+    let pace: f32 = if g.slow > 0 { 0.35 } else { 1.0 }
+    let burn_damage = 0.3 + zed_hp(zombie.Z_WALKER, g.save.wave) * 0.012
+    for i in 0..g.zeds.len() {
+        let z = g.zeds[i]
+        z.px = z.x
+        z.py = z.y
+        if z.hp <= 0.0 { g.zeds[i] = z; continue }
+        z.anim += 1
+        if z.hit > 0 { z.hit -= 1 }
+        if z.cool > 0 && (g.slow == 0 || g.tick % 3 == 0) { z.cool -= 1 }
+        if z.burn > 0 {
+            z.burn -= 1
+            z.hp -= burn_damage
+        }
+        let dx = g.run.x - z.x
+        let dy = g.run.y - z.y
+        let dist = std.f32.hypot(dx, dy) + 0.001
+        // They are slower than the hero, so there is always a way out.
+        let speed = std.f32.min(zed_speed(z.kind) * 1.15, 2.7) * pace
+        let touch = zed_radius(z.kind) * 0.6 + 12.0
+        let spits = z.kind == zombie.Z_SPITTER && dist < 200.0 && z.x > 0.0 && z.x < 400.0
+        if dist > touch && !spits {
+            z.x += (dx / dist + z.drift) * speed
+            z.y += dy / dist * speed
+        }
+        if spits && z.cool == 0 {
+            z.cool = 75
+            g.acids.push(zombie.Acid { x: z.x, y: z.y, vx: dx / dist * 4.5, vy: dy / dist * 4.5 })
+        } else if dist <= touch {
+            if z.kind == zombie.Z_EXPLODER {
+                z.hp = 0.0
+                g.damage_wall(zed_bite(z.kind) / 2)
+            } else if z.cool == 0 {
+                z.cool = 30
+                g.damage_wall(zed_bite(z.kind))
+            }
+        }
+        g.zeds[i] = z
+    }
+    let acids: Vec<zombie.Acid> = []
+    let old = std.mem.take(mut g.acids)
+    for first in old {
+        let a = first
+        a.x += a.vx * pace
+        a.y += a.vy * pace
+        if std.f32.hypot(a.x - g.run.x, a.y - g.run.y) < 17.0 {
+            g.damage_wall(6)
+            g.burst(a.x, a.y, 10, 3.0, 150, 230, 40, true)
+        } else if a.x > -20.0 && a.x < 420.0 && a.y > -20.0 && a.y < g.h {
+            acids.push(a)
+        }
+    }
+    g.acids = move acids
+}

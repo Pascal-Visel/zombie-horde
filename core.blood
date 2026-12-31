@@ -281,6 +281,7 @@ pub struct Game {
     pub gibs: Vec<zombie.Gib>
     /// Blood left on the barricade.
     pub smears: Vec<zombie.Stamp>
+    pub run: zombie.Run
 }
 
 pub fn Game.new(move save: zombie.Save) -> zombie.Game {
@@ -292,14 +293,15 @@ pub fn Game.new(move save: zombie.Save) -> zombie.Game {
         merc_cool: [0u32, 0], merc_angle: [0.0f32, 0.0], turret_cool: [0u32, 0], turret_angle: [0.0f32, 0.0],
         shake: 0.0, hurt: 0, banner: 0, earned: 0, clear_ground: true, dirty: false, confirm: false,
         event: 0, lightning: 0, props: [], crate_in: 500, arcs: [], fuses: [], notes: [],
-        ab_cool: [0u32, 0, 0], slow: 0, page: 0, ground_loc: 0, gibs: [], smears: [],
+        ab_cool: [0u32, 0, 0], slow: 0, page: 0, ground_loc: 0, gibs: [], smears: [], run: zombie.Run.new(),
     }
 }
 
 // ----------------------------------------------------------------- layout
 
 pub fn Game.wall_y(g: zombie.Game) -> f32 { g.h - 178.0 }
-pub fn Game.hero_y(g: zombie.Game) -> f32 { g.h - 122.0 }
+pub fn Game.hero_x(g: zombie.Game) -> f32 { if g.run.on { g.run.x } else { 200.0 } }
+pub fn Game.hero_y(g: zombie.Game) -> f32 { if g.run.on { g.run.y } else { g.h - 122.0 } }
 pub fn Game.merc_x(i: u64) -> f32 { if i == 0 { 104.0 } else { 296.0 } }
 pub fn Game.turret_x(i: u64) -> f32 { if i == 0 { 38.0 } else { 362.0 } }
 
@@ -426,6 +428,7 @@ fn Game.dismember(mut g: zombie.Game, x: f32, y: f32, n: u64) {
 }
 
 fn Game.smear(mut g: zombie.Game, x: f32) {
+    if g.run.on { return }
     let sprite = zombie.SPR_SPLAT + g.random(4)
     let px = x + g.frand(-22.0, 22.0)
     let py = g.wall_y() + g.frand(2.0, 34.0)
@@ -468,6 +471,7 @@ fn Game.reset_field(mut g: zombie.Game) {
     g.gibs = []
     g.smears = []
     g.event = zombie.EVENT_NONE
+    g.run = zombie.Run.new()
 }
 
 pub fn Game.start_wave(mut g: zombie.Game) {
@@ -478,6 +482,7 @@ pub fn Game.start_wave(mut g: zombie.Game) {
     g.to_spawn = wave_size(g.save.wave)
     g.spawn_in = 30
     g.roll_event()
+    if is_breakout(g.save.wave) { g.begin_run() }
     g.place_props()
     g.boss_pending = g.save.wave % 5 == 0
     g.banner = 60
@@ -643,6 +648,11 @@ fn Game.shoot(mut g: zombie.Game, x: f32, y: f32, angle: f32, speed: f32, dmg: f
     g.bullets.push(zombie.Bullet { x, y, vx, vy, dmg, pierce: pierce + extra, kind, bounce, last: 0, ttl })
 }
 
+/// Aim from the hero: upward only behind the barricade, all around during a breakout.
+pub fn Game.hero_angle(g: zombie.Game, x: f32, y: f32) -> f32 {
+    if g.run.on { std.f32.atan2(x - g.hero_x(), g.hero_y() - y) } else { angle_to(g.hero_x(), g.hero_y(), x, y) }
+}
+
 pub fn angle_to(fx: f32, fy: f32, tx: f32, ty: f32) -> f32 {
     std.f32.clamp(std.f32.atan2(tx - fx, fy - ty), -1.39, 1.39)
 }
@@ -664,14 +674,14 @@ fn Game.hero_fire(mut g: zombie.Game) {
     if !g.aiming {
         return
     }
-    g.angle = angle_to(200.0, g.hero_y(), g.aim_x, g.aim_y)
+    g.angle = g.hero_angle(g.aim_x, g.aim_y)
     if g.cooldown > 0 { return }
     g.cooldown = weapon_delay(w)
     g.ammo -= 1
     g.flash = 3
     let lv = g.save.weapon_lv[w]
     let dmg = weapon_damage(w) * (1.0 + 0.32 * (lv.to_f32() - 1.0))
-    let mx = 200.0 + std.f32.sin(g.angle) * 40.0
+    let mx = g.hero_x() + std.f32.sin(g.angle) * 40.0
     let my = g.hero_y() - std.f32.cos(g.angle) * 40.0
     if w == 1 {
         for i in 0..8u64 {
@@ -707,7 +717,7 @@ fn Game.hero_fire(mut g: zombie.Game) {
     // Shell casing.
     if w <= 3 && g.sparks.len() < 260 {
         let vx = g.frand(1.5, 4.0)
-        g.sparks.push(zombie.Spark { x: 210.0, y: g.hero_y(), vx, vy: -1.0, life: 10, size: 1.6, r: 220, g: 170, b: 60, glow: false })
+        g.sparks.push(zombie.Spark { x: g.hero_x() + 10.0, y: g.hero_y(), vx, vy: -1.0, life: 10, size: 1.6, r: 220, g: 170, b: 60, glow: false })
     }
 }
 
@@ -881,8 +891,9 @@ fn Game.move_bullets(mut g: zombie.Game) {
     g.bullets = move kept
 }
 
+/// Damage to whatever is being defended: the barricade, or the hero during a breakout.
 fn Game.damage_wall(mut g: zombie.Game, n: i64) {
-    g.save.wall_hp -= n
+    if g.run.on { g.run.hp -= n } else { g.save.wall_hp -= n }
     g.hurt = 8
     g.shake = std.f32.max(g.shake, 3.0)
     g.sound(zombie.SFX_HURT)
@@ -975,9 +986,14 @@ fn Game.bury(mut g: zombie.Game) {
         }
         let reward = (zed_reward(z.kind) + g.save.wave.to_u64() / 3) * (4 + g.save.perks[zombie.P_GOLD].to_u64()) / 4
         if g.event == zombie.EVENT_BLOODMOON { reward = reward * 2 }
+        // Standing around in a breakout must not be a money machine.
+        if g.run.on && g.to_spawn == 0 { reward = 0 }
         g.save.coins += reward
         let steal = g.save.perks[zombie.P_LIFE].to_i64()
-        if steal > 0 { g.save.wall_hp = std.num.min<i64>(g.max_wall(), g.save.wall_hp + steal) }
+        if steal > 0 {
+            if g.run.on { g.run.hp = std.num.min<i64>(g.max_hero(), g.run.hp + steal) }
+            else { g.save.wall_hp = std.num.min<i64>(g.max_wall(), g.save.wall_hp + steal) }
+        }
         g.earned += reward
         g.save.kills += 1
         g.stamp(zombie.SPR_POOL + g.random(4), z.x + g.frand(-8.0, 8.0), z.y + g.frand(-4.0, 10.0))
@@ -1054,12 +1070,27 @@ pub fn Game.step(mut g: zombie.Game) {
     }
     g.fade()
     g.extras()
-    g.spawn()
-    g.move_zeds()
-    g.hero_fire()
-    g.helpers_fire()
+    if g.run.on {
+        g.walk()
+        g.spawn_around()
+        g.chase()
+        g.hero_fire()
+    } else {
+        g.spawn()
+        g.move_zeds()
+        g.hero_fire()
+        g.helpers_fire()
+    }
     g.move_bullets()
     g.bury()
+    if g.run.on && g.run.hp <= 0 {
+        g.run.hp = 0
+        g.screen = zombie.S_OVER
+        g.release()
+        g.aiming = false
+        g.dirty = true
+        return
+    }
     if g.save.wall_hp <= 0 {
         g.save.wall_hp = 0
         g.screen = zombie.S_OVER
@@ -1067,8 +1098,11 @@ pub fn Game.step(mut g: zombie.Game) {
         g.dirty = true
         return
     }
-    if g.to_spawn == 0 && !g.boss_pending && g.zeds.len() == 0 && g.blasts.len() == 0 {
-        let bonus = 40 + g.save.wave.to_u64() * 15
+    let escaped = g.run.on && g.exit_open() && std.f32.hypot(g.run.x - g.exit_x(), g.run.y - g.exit_y()) < 40.0
+    let cleared = !g.run.on && g.to_spawn == 0 && !g.boss_pending && g.zeds.len() == 0 && g.blasts.len() == 0
+    if escaped || cleared {
+        // Getting out alive pays double.
+        let bonus = (40 + g.save.wave.to_u64() * 15) * (if escaped { 2u64 } else { 1u64 })
         g.save.coins += bonus
         g.earned += bonus
         g.save.wave += 1
@@ -1077,6 +1111,10 @@ pub fn Game.step(mut g: zombie.Game) {
         g.offer_perks()
         g.screen = if g.save.offer.len() > 0 { zombie.S_PERK } else { zombie.S_SHOP }
         g.props = []
+        g.zeds = []
+        g.ids = []
+        g.acids = []
+        g.release()
         g.aiming = false
         g.dirty = true
         g.sound(zombie.SFX_BUY)

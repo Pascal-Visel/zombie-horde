@@ -3,6 +3,12 @@
 Ein Android-Spiel, geschrieben in [Blood](https://github.com/anomalyco/blood): Halte die Barrikade,
 ziele mit dem Finger, kaufe zwischen den Wellen Waffen, Söldner und Geschütztürme.
 
+## Ausbruch (jede dritte Welle)
+
+Keine Barrikade: Daumen irgendwo aufs Feld legen und ziehen, um zu laufen. Der Held schießt selbst.
+Drei Kanister füllen (kurz daneben stehen bleiben), dann durch den Ausgang oben. Belohnung doppelt.
+Wellen, die durch 5 teilbar sind, bleiben Bosswellen an der Barrikade.
+
 ## Spielen
 
 Die neueste APK liegt unter **Releases**. Finger halten und ziehen zum Zielen; unten die Waffe wechseln.

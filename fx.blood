@@ -142,7 +142,7 @@ fn Stage.wet_lights(mut s: zombie.Stage, g: zombie.Game, sx: f32, sy: f32) {
         s.wet_glow(316.0, g.h * 0.60, 46.0, 130.0, zombie.rgb(60, 48, 32), g.tick)
     }
     if g.flash > 0 && g.save.weapon <= 4 {
-        s.wet_glow(200.0 + std.f32.sin(g.angle) * 90.0, g.hero_y() - std.f32.cos(g.angle) * 90.0, 34.0, 80.0, zombie.rgb(200, 140, 50), g.tick)
+        s.wet_glow(g.hero_x() + std.f32.sin(g.angle) * 90.0, g.hero_y() - std.f32.cos(g.angle) * 90.0, 34.0, 80.0, zombie.rgb(200, 140, 50), g.tick)
     }
     for b in g.blasts {
         if b.age < 8 { s.wet_glow(b.x + sx, b.y + sy + 30.0, b.r, b.r * 1.5, zombie.rgb(220, 120, 30), g.tick) }
@@ -276,7 +276,7 @@ fn Stage.fill_haze(mut s: zombie.Stage, g: zombie.Game) {
             let gg = fog.g.to_f32() * f
             let b = fog.b.to_f32() * f
             // The hero's torch.
-            let dx = x - 200.0
+            let dx = x - g.hero_x()
             let dy = y - g.hero_y()
             let dist = std.f32.sqrt(dx * dx + dy * dy) + 1.0
             let cone = (dx * sin - dy * cos) / dist

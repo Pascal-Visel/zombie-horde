@@ -118,3 +118,74 @@ test "abilities cool down after use" {
     assert g.slow > 0
     assert g.ab_cool[2] > 0
 }
+
+priv fn breakout_at(wave: u32) -> zombie.Game {
+    let save = zombie.Save.new()
+    save.wave = wave
+    save.started = true
+    let g = zombie.Game.new(move save)
+    g.action(zombie.A_NEXT, 0)
+    g
+}
+
+/// Walks toward the next can, then the exit.
+priv fn runner(mut g: zombie.Game, ticks: u64) {
+    for _t in 0..ticks {
+        if g.screen != zombie.S_PLAY { break }
+        let tx = g.exit_x()
+        let ty = g.exit_y()
+        if g.run.cans.len() > 0 {
+            tx = g.run.cans[0].x
+            ty = g.run.cans[0].y
+        }
+        let d = std.f32.hypot(tx - g.run.x, ty - g.run.y) + 0.001
+        g.run.dx = (tx - g.run.x) / d
+        g.run.dy = (ty - g.run.y) / d
+        g.step()
+        g.stamps = []
+        g.sfx = []
+    }
+}
+
+test "every third wave is a breakout, boss waves are not" {
+    assert zombie.is_breakout(3)
+    assert zombie.is_breakout(6)
+    assert !zombie.is_breakout(4)
+    assert !zombie.is_breakout(15)
+    assert breakout_at(3).run.on
+    assert !breakout_at(4).run.on
+}
+
+test "collecting the cans and reaching the exit wins the breakout" {
+    let g = breakout_at(3)
+    let wall = g.save.wall_hp
+    runner(mut g, 1800)
+    assert g.screen == zombie.S_PERK
+    assert g.save.wave == 4
+    assert g.save.wall_hp >= wall
+}
+
+test "standing still in a breakout gets the hero caught and a retry restarts it" {
+    let g = breakout_at(6)
+    for _t in 0..6000u64 {
+        g.aiming = false
+        g.step()
+        g.ammo = 0
+    }
+    assert g.screen == zombie.S_OVER
+    g.action(zombie.A_RETRY, 0)
+    assert g.run.on && g.run.hp == g.max_hero() && g.run.got == 0
+}
+
+test "the thumb stick moves the hero and letting go stops him" {
+    let g = breakout_at(3)
+    let x = g.run.x
+    g.steer(true, 100.0, 700.0)
+    g.steer(false, 160.0, 700.0)
+    g.step()
+    assert g.run.x > x
+    g.release()
+    let stopped = g.run.x
+    g.step()
+    assert g.run.x == stopped
+}

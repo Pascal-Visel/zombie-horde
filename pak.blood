@@ -307,3 +307,32 @@ pub fn Canvas.text(mut c: zombie.Canvas, art: zombie.Art, font: u64, x: i64, y: 
         at += adv
     }
 }
+
+/// Draws a sprite turned by `angle` around its anchor (0 is up, positive is clockwise).
+pub fn Canvas.spin(mut c: zombie.Canvas, art: zombie.Art, id: u64, x: f32, y: f32, angle: f32) {
+    if id >= art.sprites.len() { return }
+    let p = art.sprites[id]
+    let cos = std.f32.cos(angle)
+    let sin = std.f32.sin(angle)
+    let r = std.num.max<i64>(p.w, p.h)
+    let cx = x.to_i64()
+    let cy = y.to_i64()
+    for dy in -r..r {
+        let ty = cy + dy
+        if ty < 0 || ty >= c.h { continue }
+        for dx in -r..r {
+            let tx = cx + dx
+            if tx < 0 || tx >= c.w { continue }
+            let u = (dx.to_f32() * cos + dy.to_f32() * sin).to_i64() + p.px
+            let v = (dy.to_f32() * cos - dx.to_f32() * sin).to_i64() + p.py
+            if u < 0 || v < 0 || u >= p.w || v >= p.h { continue }
+            let at = p.off + ((v * p.w + u) * 4).to_u64()
+            let a = art.data[at + 3].to_u32()
+            if a == 0 { continue }
+            let q = ((ty * c.w + tx) * 4).to_u64()
+            for k in 0..3u64 {
+                c.px[q + k] = ((c.px[q + k].to_u32() * (255 - a) + art.data[at + k].to_u32() * a) / 255).to_u8()
+            }
+        }
+    }
+}
