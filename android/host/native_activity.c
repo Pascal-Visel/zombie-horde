@@ -1568,35 +1568,9 @@ static bool blood_android_track_touch(
     if (!isfinite(x_dp) || !isfinite(y_dp)) return true;
     int32_t ptr_id = host->active_pointer_id;
     uint64_t wgen = host->window_gen;
-    float dx_dp = x_dp - host->origin_x_dp;
-    float dy_dp = y_dp - host->origin_y_dp;
-    if (!host->dragging && !host->sliding &&
-        hypotf(dx_dp, dy_dp) > BLOOD_ANDROID_DRAG_SLOP_DP) {
-        // A sideways drag on a grabbed View.on_drag control belongs to the control;
-        // a vertical drag (or any drag on a non-draggable control) scrolls the list.
-        if (host->grabbed && fabsf(dx_dp) > fabsf(dy_dp)) {
-            host->sliding = true;
-        } else {
-            host->dragging = true;
-            host->grabbed = false;
-            if (!blood_android_dispatch_pinned(
-                    host,
-                    BLOOD_ANDROID_EV_BLUR,
-                    0u,
-                    blood_android_fixed16_dp(host->origin_x_dp),
-                    blood_android_fixed16_dp(host->origin_y_dp),
-                    now_ns,
-                    NULL,
-                    0,
-                    false)) {
-                return false;
-            }
-            if (blood_android_input_valid(token, queue, qgen) == NULL ||
-                host->active_pointer_id != ptr_id || host->window_gen != wgen) {
-                return false;
-            }
-        }
-    }
+    // Zombie Horde: the app is one full-screen game image with nothing to scroll, so a moving
+    // finger stays a move. The stock host turns it into a scroll after 7 dp and drops the touch,
+    // which broke aiming and walking while holding.
     if (host->dragging) {
         // EV_SCROLL uses content-motion sign (+b moves content down, matching BloodViewController.m).
         int32_t dy = blood_android_fixed16_dp(y_dp - host->previous_y_dp);

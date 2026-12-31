@@ -151,7 +151,10 @@ pub fn event(
         let touch = if kind == ui.engine.EV_DOWN { zombie.TOUCH_DOWN } else if kind == ui.engine.EV_MOVE { zombie.TOUCH_MOVE } else { zombie.TOUCH_UP }
         h.stage.touch(mut h.game, touch, x, y)
     }
-    if kind == ui.engine.EV_BLUR { h.game.aiming = false }
+    if kind == ui.engine.EV_BLUR {
+        h.game.aiming = false
+        h.game.release()
+    }
     if kind == ui.engine.EV_KEY && a == KEY_BACK && h.game.screen != zombie.S_MENU && h.game.screen != zombie.S_OVER {
         h.game.back()
         handled = true
